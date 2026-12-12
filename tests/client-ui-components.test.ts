@@ -4,7 +4,7 @@
  * Runs against jsdom with the real react-dom, so a createElement-level bug
  * (wrong prop, stale seat, broken toggle) fails here instead of in the GUI.
  */
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { MemorySettingsFaceLike, MemorySettingsHook, MemoryToolBlockLike } from "../client/ui/contracts.js";
 import { extractGuideSection, guideDetailOf, MemcurioGuideRow } from "../client/ui/guide-row.js";
@@ -14,7 +14,7 @@ import { renderReadPathInstructions } from "../src/core/inject.js";
 import type { MemoryHook } from "../client/ui/injection-indicator.js";
 import { MemoryInjectionIndicator } from "../client/ui/injection-indicator.js";
 import { createMemoryUiStore } from "../client/ui/model.js";
-import { MemoryToolRow } from "../client/ui/tool-rows.js";
+import { MEMORY_TOOL_NAMES, MemoryToolRow } from "../client/ui/tool-rows.js";
 import type { UiSnapshot } from "../client/ui/wire.js";
 
 import { eventCalls, waitFor } from "./support/async.js";
@@ -313,177 +313,186 @@ describe("memory tool row", () => {
 });
 /* ------------------------------------- 3. entry session-switch rebind --- */
 
-/**
- * P1 regression: the host binds each `/events` stream to the session named at
- * connect time, so the entry's session subscription must REBIND the transport
- * (close the old stream + reconnect with the new session) instead of merely
- * refreshing the snapshot. This drives the real `apply()` from source against
- * a fake cordis context and a fake fetch.
- */
-describe("entry transport rebind on session switch", () => {
-  test("switching sessions closes the old stream and re-subscribes for the new session", async () => {
-    const globals = globalThis as unknown as Record<string, unknown>;
-    const originalFetch = globalThis.fetch;
-    const originalBoot = globals[UI_BOOT_GLOBAL];
-    const calls: string[] = [];
-    const signals: Array<AbortSignal | undefined> = [];
-    const streams: Array<ReadableStreamDefaultController<Uint8Array>> = [];
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const target = String(input);
-      calls.push(target);
-      if (target.includes("/snapshot")) {
-        return new Response(
-          JSON.stringify({
-            seq: 1,
-            snapshot: {
-              at: "x",
-              store: { id: "w1", root: "/root/w1", isolated: false },
-              injection: {},
-              receipts: [],
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      signals.push(init?.signal ?? undefined);
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          streams.push(controller);
-        },
-      });
-      return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
-    }) as typeof fetch;
-    globals[UI_BOOT_GLOBAL] = { basePath: "/memcurio", token: "secret" };
+function mountEntry(options: { session?: "missing" | "throw" | "broken"; status?: number; token?: boolean } = {}) {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const originalFetch = globalThis.fetch;
+  const originalBoot = globals[UI_BOOT_GLOBAL];
+  const calls: string[] = [];
+  const signals: Array<AbortSignal | undefined> = [];
+  const streams: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+  let snapshot: UiSnapshot = { ...SNAPSHOT, receipts: [] };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push(url);
+    if (options.status) return new Response(null, { status: options.status });
+    if (url.includes("/snapshot")) return Response.json({ seq: calls.length, snapshot });
+    signals.push(init?.signal ?? undefined);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { streams.push(controller); },
+    });
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+  if (options.token === false) delete globals[UI_BOOT_GLOBAL];
+  else globals[UI_BOOT_GLOBAL] = { basePath: "/memcurio", token: "secret" };
 
-    let current: string | undefined = "s1";
-    const listeners = new Set<() => void>();
-    const disposers: Array<() => void> = [];
-    const ctx = {
-      effect(callback: () => (() => void) | undefined) {
-        const dispose = callback();
-        disposers.push(() => dispose?.());
-        return () => undefined;
+  let current: string | undefined = "s1";
+  const listeners = new Set<() => void>();
+  const disposers: Array<() => void> = [];
+  const tools = new Set<string>();
+  const ctx = {
+    effect(callback: () => (() => void) | undefined) {
+      const dispose = callback();
+      if (dispose) disposers.push(dispose);
+      return () => undefined;
+    },
+    locale: { register: () => () => undefined, bind: () => (key: string) => key },
+    configForms: {
+      get: () => ({
+        getSnapshot: () => ({ status: "unavailable", writable: false }),
+        subscribe: () => () => undefined,
+      }),
+    },
+    slots: {
+      inject: (_key: string, callback: () => () => void) => callback(),
+      register(spec: { name: string; key?: string }) {
+        const key = spec.key;
+        if (spec.name === "tool.call.toolview" && key) tools.add(key);
+        return () => { if (key) tools.delete(key); };
       },
-      locale: {
-        register: () => () => undefined,
-        bind: () => (key: string) => key,
-      },
-      configForms: {
-        get: () => ({
-          getSnapshot: () => ({
-            status: "unavailable",
-            value: undefined,
-            base: undefined,
-            user: undefined,
-            revision: undefined,
-            writable: false,
-          }),
-          subscribe: () => () => undefined,
-          set: async () => false,
-          unset: async () => false,
-          mutate: async () => false,
-        }),
-      },
-      slots: {
-        inject: () => () => undefined,
-        register: () => () => undefined,
-      },
-      uiSession: {
+    },
+    get uiSession() {
+      if (options.session === "throw") throw new Error("session unavailable");
+      if (options.session === "missing") return {};
+      return {
         adapter: {
           current: {
-            getSnapshot: () => ({ key: current }),
+            getSnapshot() {
+              if (options.session === "broken") throw new Error("session unbound");
+              return { key: current };
+            },
             subscribe(listener: () => void) {
               listeners.add(listener);
               return () => listeners.delete(listener);
             },
           },
         },
-      },
-    };
+      };
+    },
+  };
+  const close = () => {
     try {
-      apply(ctx as never);
-      await waitFor(() => eventCalls(calls).length === 1);
-      expect(eventCalls(calls)[0]).toContain("session=s1");
-
-      // The user switches sessions: the entry must rebind the transport, so a
-      // fresh /events fetch goes out for s2 and the old one is aborted.
-      current = "s2";
-      for (const listener of [...listeners]) listener();
-      await waitFor(() => eventCalls(calls).length === 2);
-      expect(eventCalls(calls)[1]).toContain("session=s2");
-      expect(signals[0]?.aborted).toBe(true);
-    } finally {
-      for (const dispose of disposers.reverse()) dispose();
+      for (const dispose of disposers.splice(0).reverse()) dispose();
       for (const controller of streams) {
-        try {
-          controller.close();
-        } catch {
-          // already released by the abort
-        }
+        try { controller.close(); } catch { /* reader already cancelled */ }
       }
+    } finally {
       globalThis.fetch = originalFetch;
       if (originalBoot === undefined) delete globals[UI_BOOT_GLOBAL];
       else globals[UI_BOOT_GLOBAL] = originalBoot;
     }
-  });
-  test("stays usable when the session-scope service carries no adapter", async () => {
-    const globals = globalThis as unknown as Record<string, unknown>;
-    const originalFetch = globalThis.fetch;
-    const originalBoot = globals[UI_BOOT_GLOBAL];
-    const calls: string[] = [];
-    const disposers: Array<() => void> = [];
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      calls.push(String(input));
-      return new Response(
-        JSON.stringify({
-          seq: 1,
-          snapshot: { at: "x", store: { id: "w1", root: "/root/w1", isolated: false }, injection: {}, receipts: [] },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }) as typeof fetch;
-    globals[UI_BOOT_GLOBAL] = { basePath: "/memcurio", token: "secret" };
-    const ctx = {
-      effect(callback: () => (() => void) | undefined) {
-        const dispose = callback();
-        disposers.push(() => dispose?.());
-        return () => undefined;
-      },
-      locale: { register: () => () => undefined, bind: () => (key: string) => key },
-      configForms: {
-        get: () => ({
-          getSnapshot: () => ({
-            status: "unavailable",
-            value: undefined,
-            base: undefined,
-            user: undefined,
-            revision: undefined,
-            writable: false,
-          }),
-          subscribe: () => () => undefined,
-          set: async () => false,
-          unset: async () => false,
-          mutate: async () => false,
-        }),
-      },
-      slots: { inject: () => () => undefined, register: () => () => undefined },
-      // The service exists but exposes no session-scope adapter (a partial
-      // composition): the entry must degrade, not fail to activate.
-      uiSession: {},
-    };
+  };
+  try {
+    apply(ctx as never);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return {
+    calls, signals, listeners, tools, close,
+    select(key: string | undefined) {
+      current = key;
+      for (const listener of listeners) listener();
+    },
+    snapshot(value: UiSnapshot) { snapshot = value; },
+    send(index: number, seq: number, deltas: unknown[]) {
+      const stream = streams[index];
+      if (!stream) throw new Error("Stream not connected");
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ seq, deltas })}\n\n`));
+    },
+  };
+}
+
+describe("entry transport and lifetime", () => {
+  test("switching sessions rebinds once and discards late events from the old stream", async () => {
+    const entry = mountEntry();
     try {
-      apply(ctx as never);
-      await waitFor(() => calls.length >= 1);
-      // No binding: the transport reads the snapshot without naming a session.
-      expect(calls.every((call) => !call.includes("session="))).toBe(true);
+      await waitFor(() => eventCalls(entry.calls).length === 1);
+      expect(eventCalls(entry.calls)[0]).toContain("session=s1");
+      entry.select("s1");
+      entry.select("s2");
+      await waitFor(() => eventCalls(entry.calls).length === 2);
+      expect(eventCalls(entry.calls)[1]).toContain("session=s2");
+      expect(entry.calls).toHaveLength(4);
+      expect(entry.signals[0]?.aborted).toBe(true);
+      entry.send(0, 8, [{ kind: "receipt", time: 2, action: "adhoc.note", detail: "old" }]);
+      entry.send(1, 1, [{ kind: "inject-updated", staticText: "new", sessionId: "s2", duplicate: false }]);
+      await waitFor(() => document.body.textContent?.includes("toastInjectedStatic") === true);
+      expect(document.body.textContent).not.toContain("toastNote");
     } finally {
-      for (const dispose of disposers.reverse()) dispose();
-      globalThis.fetch = originalFetch;
-      if (originalBoot === undefined) delete globals[UI_BOOT_GLOBAL];
-      else globals[UI_BOOT_GLOBAL] = originalBoot;
+      entry.close();
+    }
+    expect(entry.signals[1]?.aborted).toBe(true);
+    expect(entry.listeners.size).toBe(0);
+    expect(document.querySelector(".memcurio-toasts")).toBeNull();
+  });
+
+  test("live injection, duplicate and reconnect snapshot produce one toast per change", async () => {
+    const entry = mountEntry();
+    try {
+      await waitFor(() => eventCalls(entry.calls).length === 1);
+      expect(document.querySelector(".memcurio-toast")).toBeNull();
+      entry.snapshot(SNAPSHOT);
+      const injection = { kind: "inject-updated", staticText: "note", sessionId: "s1", duplicate: false };
+      entry.send(0, 2, [injection, injection, { kind: "snapshot-ready", sessionId: "s1" }]);
+      await waitFor(() => document.querySelectorAll(".memcurio-toast").length === 2);
+      expect(entry.calls.filter((url) => url.includes("/snapshot"))).toHaveLength(2);
+      expect([...document.querySelectorAll(".memcurio-toast-text")].map((node) => node.textContent))
+        .toEqual(["toastInjectedStatic", "toastNote"]);
+    } finally {
+      entry.close();
+    }
+  });
+
+  test("a cached page without a boot token still registers and disposes every tool row", () => {
+    const entry = mountEntry({ token: false });
+    try {
+      expect([...entry.tools]).toEqual([...MEMORY_TOOL_NAMES]);
+      entry.select("s2");
+      expect(entry.calls).toEqual([]);
+    } finally {
+      entry.close();
+    }
+    expect(entry.tools.size).toBe(0);
+  });
+
+  for (const session of ["missing", "throw", "broken"] as const) {
+    test(`session adapter ${session} falls back to a sessionless stream`, async () => {
+      const entry = mountEntry({ session });
+      try {
+        await waitFor(() => eventCalls(entry.calls).length === 1);
+        expect(entry.calls.every((url) => !url.includes("session="))).toBe(true);
+      } finally {
+        entry.close();
+      }
+    });
+  }
+
+  test("host refusals during a switch log once and leave no retry after teardown", async () => {
+    const debug = spyOn(console, "debug").mockImplementation(() => {});
+    try {
+      const entry = mountEntry({ status: 401 });
+      try {
+        await waitFor(() => debug.mock.calls.length === 1);
+        entry.select("s2");
+        await Bun.sleep(0);
+        expect(entry.calls).toHaveLength(2);
+        expect(eventCalls(entry.calls)).toHaveLength(0);
+        expect(debug).toHaveBeenCalledTimes(1);
+      } finally {
+        entry.close();
+      }
+    } finally {
+      debug.mockRestore();
     }
   });
 });
-
-
-

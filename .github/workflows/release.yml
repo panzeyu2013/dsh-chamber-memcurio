@@ -28,7 +28,7 @@ name: Release
 # `memcurio-dsh-plugin-<version>.tgz` as the GitHub Release asset; users
 # install it directly, e.g.:
 #   dsh plugin --profile <profile> add \
-#     https://github.com/<owner>/memcurio/releases/download/v0.0.9/memcurio-dsh-plugin-0.0.9.tgz
+#     https://github.com/<owner>/memcurio/releases/download/v<version>/memcurio-dsh-plugin-<version>.tgz
 # To re-enable npm publishing later: uncomment the "Publish to npm" step,
 # add the repository secret NPM_TOKEN, and restore `id-token: write` in
 # `permissions` when using `--provenance`.
@@ -89,13 +89,15 @@ jobs:
       # gate uses the supported floor (>= 22.13) and re-smokes node 24 below.
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 22.13.0
 
       - name: Tag/version sanity
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           pkg_ver=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag_ver="${{ inputs.version }}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            tag_ver="$REQUESTED_VERSION"
           else
             tag_ver="${GITHUB_REF_NAME#v}"
           fi
@@ -150,6 +152,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Full gate (build + typecheck + lint + tests + pack allowlist)
+        env:
+          DSH_TEST_STORAGE: ram
         run: |
           bun run build
           bun run typecheck
@@ -159,6 +163,7 @@ jobs:
           # gate must not be weaker than CI: tag-triggered CI races this run.
           bun run test
           bun run test:coverage
+          bun run test:durability
           # Same deterministic eval chain as ci.yml/nightly.yml (no model, no
           # network, no secrets): the v2 fixture privacy/provenance verify and
           # the retrieval baselines must be green before a tag can publish.
@@ -166,7 +171,7 @@ jobs:
           bun run eval:retrieval
           bun run eval:collect verify
           bun run eval:retrieval:v2
-          bun run pack:check
+          bun run scripts/pack-check.ts
           test -f lib/client.js
           git diff --exit-code -- dist/ lib/
           # bun pm pack runs the package `prepare` (node scripts/prepare.mjs).
@@ -179,6 +184,7 @@ jobs:
           node-version: 24
       - name: Plugin entry smoke (node 24)
         run: node -e "import('./dist/plugin/index.js').then(m => { if (m.name !== 'memcurio') process.exit(1); console.log('plugin entry ok (node 24):', m.name); })"
+      - run: bun run smoke:node
 
       # The compatibility matrix is part of the release gate, not just CI: a
       # probe that fails on the supported host line must stop the release
@@ -188,8 +194,8 @@ jobs:
       - name: Compatibility matrix (supported host lines)
         run: |
           npm install --global pnpm@11.21.0
-          mkdir -p "$RUNNER_TEMP/bun-cache"
-          bun scripts/probe-compat.ts --all --clean --cache "$RUNNER_TEMP/bun-cache"
+          mkdir -p "$RUNNER_TEMP/dsh-npm-cache"
+          bun scripts/probe-compat.ts --all --clean --cache "$RUNNER_TEMP/dsh-npm-cache"
 
 
       - name: Compose release notes from CHANGELOG

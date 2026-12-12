@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -187,6 +187,7 @@ describe("release gate self-containment", () => {
     // must not be weaker than CI.
     const gate = instructions(workflow("release.yml"));
     expect(gate).toContain("bun run test:coverage");
+    expect(gate).toContain("bun run test:durability");
     expect(gate).toMatch(PARALLEL_SUITE);
   });
 
@@ -229,15 +230,27 @@ describe("release gate self-containment", () => {
     expect(runsCommand("bun run eval:lexical:extra\n", "bun run eval:lexical")).toBe(false);
   });
 
-  test("both workflows exercise the node:sqlite driver", () => {
+  test("both workflows exercise node:sqlite on the minimum Node release and on Node 24", () => {
     for (const file of ["ci.yml", "release.yml"]) {
-      expect(instructions(workflow(file))).toContain("bun run smoke:node");
+      const setup = instructions(workflow(file)).split(/node-version:\s*/);
+      const minimum = setup[1] ?? "";
+      const current = setup[2] ?? "";
+      expect(minimum).toMatch(/^22\.13\.0\s/);
+      expect(current).toMatch(/^24\s/);
+      expect(runsCommand(minimum, "bun run smoke:node")).toBe(true);
+      expect(runsCommand(current, "bun run smoke:node")).toBe(true);
     }
   });
 
-  test("ci runs the node smoke on both supported node lines and keeps the parallel suite", () => {
+  test("dispatch reads the requested version as data", () => {
+    const release = instructions(workflow("release.yml"));
+    expect(release).toMatch(/REQUESTED_VERSION: \$\{\{ inputs\.version \}\}/);
+    expect(release).toContain('tag_ver="$REQUESTED_VERSION"');
+    expect(release).not.toMatch(/tag_ver="\$\{\{/);
+  });
+
+  test("ci keeps the parallel suite", () => {
     const ci = instructions(workflow("ci.yml"));
-    expect(ci.match(/bun run smoke:node/g) ?? []).toHaveLength(2);
     // The serial coverage run is the floor; the parallel mode fails differently
     // (per-file worker isolation), so CI must keep running it too.
     expect(ci).toMatch(PARALLEL_SUITE);
@@ -295,7 +308,7 @@ function refuseStepScript(): string {
 }
 
 const GH_STUB = [
-  "#!/usr/bin/env bash",
+  "gh() (",
   'printf "%s\\n" "$*" >> "$STUB_LOG"',
   'case "$STUB_MODE" in',
   // Emulate gh's real field validation: the shipped step must ask for
@@ -313,20 +326,18 @@ const GH_STUB = [
   "esac",
   'echo "unexpected STUB_MODE: $STUB_MODE" >&2',
   "exit 2",
+  ")",
 ].join("\n");
 
 function runRefuseGuard(mode: string): { status: number | null; stdout: string; stderr: string; calls: string } {
   const dir = tempDir("memcurio-gh-");
   const logPath = join(dir, "calls.log");
   writeFileSync(logPath, "");
-  const stubPath = join(dir, "gh");
-  writeFileSync(stubPath, GH_STUB, "utf8");
-  chmodSync(stubPath, 0o755);
-  const result = spawnSync("bash", ["-c", refuseStepScript()], {
+  // Exercise the exact workflow snippet even on noexec tmpfs mounts.
+  const result = spawnSync("bash", ["-c", `${GH_STUB}\n${refuseStepScript()}`], {
     encoding: "utf8",
     env: {
       ...process.env,
-      PATH: `${dir}:${process.env.PATH ?? ""}`,
       STUB_MODE: mode,
       STUB_LOG: logPath,
     },

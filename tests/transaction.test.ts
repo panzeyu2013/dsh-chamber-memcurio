@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import { STALE_EMPTY_LOCK_MS, STALE_LOCK_MS, atomicWrite, isStaleLock, lockSnapshot, reclaimStaleLock, tryCreateLock, withFileLock } from "../src/core/transaction.js";
 import { processStartedAt } from "../src/core/transaction.js";
@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { waitFor } from "./support/async.js";
 import { writeWorkspaceText, readWorkspaceText } from "../src/core/workspace.js";
 
 let dir: string;
@@ -36,39 +37,43 @@ describe("file lock", () => {
 
   test("withFileLock waits for a live foreign process to release, then acquires", async () => {
     const lockPath = join(dir, "cross.lock");
-    // Child holds the lock for HOLD_MS; the parent must observe a wait of at
-    // least HOLD_MS - slack before running. The hold is the observation window
-    // as well, so it must survive a scheduler stall: 150 ms left only ~50 ms.
-    const HOLD_MS = 500;
+    const release = join(dir, "release");
     const child = Bun.spawn({
       cmd: [
         process.execPath,
         "-e",
-        `import { writeFileSync, rmSync } from "node:fs";
+        `import { existsSync, writeFileSync, rmSync } from "node:fs";
          writeFileSync(${JSON.stringify(lockPath)}, process.pid + "|" + Date.now(), { flag: "wx", mode: 0o600 });
-         await new Promise((r) => setTimeout(r, ${HOLD_MS}));
+         const deadline = Date.now() + 10_000;
+         while (!existsSync(${JSON.stringify(release)})) {
+           if (Date.now() > deadline) process.exit(1);
+           await Bun.sleep(2);
+         }
          rmSync(${JSON.stringify(lockPath)});`,
       ],
       stdout: "ignore",
-      stderr: "ignore",
+      stderr: "inherit",
     });
     try {
-      // Wait until the child actually holds the lock (generous bound: bun
-      // process cold start under CI load can exceed 1s).
-      for (let i = 0; i < 200 && !existsSync(lockPath); i++) {
-        await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => existsSync(lockPath), 5_000);
+      // Tell the holder to release only once the real contention path waits.
+      const wait = Atomics.wait;
+      const probe = spyOn(Atomics, "wait").mockImplementationOnce((array, index, value, ms) => {
+        writeFileSync(release, "release");
+        if (!(array instanceof Int32Array) || typeof value !== "number") throw new Error("Expected Int32 lock wait");
+        return wait(array, index, value, ms);
+      });
+      try {
+        const holder = withFileLock(lockPath, () => readFileSync(lockPath, "utf8"), { timeoutMs: 5_000 });
+        expect(probe).toHaveBeenCalled();
+        expect(holder.startsWith(`${process.pid}|`)).toBe(true);
+      } finally {
+        probe.mockRestore();
       }
-      expect(existsSync(lockPath)).toBe(true);
-      const t0 = Date.now();
-      let ran = false;
-      withFileLock(lockPath, () => {
-        ran = true;
-      }, { timeoutMs: 5_000 });
-      expect(ran).toBe(true);
-      // The parent really waited for the holder instead of stealing/re-trying.
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(Math.max(0, HOLD_MS - 100));
+      expect(await child.exited).toBe(0);
     } finally {
       child.kill();
+      await child.exited;
     }
   }, 15_000);
 
@@ -80,21 +85,31 @@ describe("file lock", () => {
         "-e",
         `import { writeFileSync } from "node:fs";
          writeFileSync(${JSON.stringify(lockPath)}, process.pid + "|" + Date.now(), { flag: "wx", mode: 0o600 });
-         await new Promise(() => {});`,
+         setTimeout(() => process.exit(1), 15_000);`,
       ],
       stdout: "ignore",
-      stderr: "ignore",
+      stderr: "inherit",
     });
     try {
-      for (let i = 0; i < 50 && !existsSync(lockPath); i++) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      expect(existsSync(lockPath)).toBe(true);
+      await waitFor(() => existsSync(lockPath), 5_000);
       expect(() => withFileLock(lockPath, () => {}, { timeoutMs: 80 })).toThrow(/file lock timeout/);
+      expect(readFileSync(lockPath, "utf8").startsWith(`${child.pid}|`)).toBe(true);
     } finally {
       child.kill();
+      await child.exited;
     }
   }, 15_000);
+
+  test("losing the lock during the callback leaves its result intact", () => {
+    const lock = join(dir, "gone.lock");
+    expect(withFileLock(lock, () => {
+      rmSync(lock);
+      return "completed";
+    })).toBe("completed");
+    expect(lockSnapshot(lock)).toBeNull();
+    expect(isStaleLock(lock)).toBe(true);
+    expect(reclaimStaleLock(lock)).toBe(true);
+  });
 
   test("release leaves a lock that changed hands after acquisition", () => {
     const lockPath = join(dir, "handover.lock");
@@ -185,6 +200,17 @@ describe("stale lock reclaim", () => {
 });
 
 describe("isStaleLock", () => {
+  test("a malformed holder only becomes reclaimable after the grace period", () => {
+    const lock = join(dir, "bad.lock");
+    writeFileSync(lock, "unparseable|123");
+    expect(isStaleLock(lock)).toBe(false);
+    const old = new Date(Date.now() - 2 * STALE_EMPTY_LOCK_MS);
+    utimesSync(lock, old, old);
+    expect(isStaleLock(lock)).toBe(true);
+    expect(withFileLock(lock, () => "acquired")).toBe("acquired");
+    expect(existsSync(lock)).toBe(false);
+  });
+
   test("empty lock file is not immediately stale (mid-creation window)", () => {
     const lock = join(dir, "x.lock");
     writeFileSync(lock, "");
@@ -250,6 +276,15 @@ describe("isStaleLock", () => {
 });
 
 describe("atomicWrite", () => {
+  test("a failed final rename preserves the original directory and removes the synced temporary file", () => {
+    const path = join(dir, "target.md");
+    mkdirSync(path);
+    writeFileSync(join(path, "saved"), "original");
+    expect(() => atomicWrite(path, "new")).toThrow();
+    expect(readFileSync(join(path, "saved"), "utf8")).toBe("original");
+    expect(readdirSync(dir)).toEqual(["target.md"]);
+  });
+
   test("writes content atomically without leftover temp files", () => {
     const path = join(dir, "memory", "default", "MEMORY.md");
     atomicWrite(path, "hello");

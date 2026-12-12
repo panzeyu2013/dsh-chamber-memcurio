@@ -171,6 +171,13 @@ if (!runsVerifier.test(ciYaml)) {
   fail("ci.yml: must run this verifier (bun run verify:workflows)");
 }
 
+for (const [file, workflow] of [["ci.yml", ciYaml], ["release.yml", releaseYaml]]) {
+  if (!/^\s*DSH_TEST_STORAGE:\s*ram\s*$/m.test(workflow)) fail(`${file}: main tests must use RAM storage`);
+  for (const suite of ["test", "test:coverage", "test:durability"]) {
+    if (!new RegExp(`^\\s*(?:- run: )?bun run ${suite}\\s*$`, "m").test(workflow)) fail(`${file}: missing bun run ${suite}`);
+  }
+}
+
 const pins = [...seenActions.entries()].map(([action, sha]) => `${action}@${sha.slice(0, 7)}`).join(", ");
 if (process.exitCode === undefined || process.exitCode === 0) {
   console.log(`verify-workflow-action-pins: ok — ${workflowFiles.length} workflows, pins: ${pins}`);

@@ -5,7 +5,7 @@
  * monthly files, 0700/0600 permissions, the fail-soft write contract, and the
  * headline property: a 20k audit prune cannot erase a security event.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -505,15 +505,29 @@ describe("append lock hardening", () => {
 
   test("a lock held by a live process is not reclaimed (the append is dropped)", async () => {
     mkdirSync(join(root, "state", "security"), { recursive: true, mode: 0o700 });
-    // pid 1 is alive; a recent timestamp means "not a stale crashed holder".
-    writeFileSync(lockPath(), `1|${Date.now()}`, { mode: 0o600 });
-    const before = readFileSync(lockPath(), "utf8");
     const started = Date.now();
-    const event = recordSecurityEvent(root, { action: "restore.applied", ns: "MEMORY.md", detail: "locked" });
-    const elapsed = Date.now() - started;
-    expect(event).toBeUndefined();
-    expect(elapsed).toBeGreaterThanOrEqual(4_000);
-    expect(readFileSync(lockPath(), "utf8")).toBe(before);
+    const before = `${process.pid}|${started}`;
+    writeFileSync(lockPath(), before, { mode: 0o600 });
+    const realTime = process.env.DSH_TEST_REALTIME === "1";
+    let now = started;
+    const clock = realTime ? undefined : spyOn(Date, "now").mockImplementation(() => now);
+    const wait = realTime ? undefined : spyOn(Atomics, "wait").mockImplementation((_array, _index, _value, ms) => {
+      now += ms ?? 0;
+      return "timed-out";
+    });
+    try {
+      const event = recordSecurityEvent(root, { action: "restore.applied", ns: "MEMORY.md", detail: "locked" });
+      expect(event).toBeUndefined();
+      if (realTime) expect(Date.now() - started).toBeGreaterThanOrEqual(4_000);
+      else {
+        expect(now - started).toBe(5_000);
+        expect(wait).toHaveBeenCalledTimes(500);
+      }
+      expect(readFileSync(lockPath(), "utf8")).toBe(before);
+    } finally {
+      wait?.mockRestore();
+      clock?.mockRestore();
+    }
   }, 10_000);
 
   test("a dead pid's stale lock is reclaimed immediately", () => {

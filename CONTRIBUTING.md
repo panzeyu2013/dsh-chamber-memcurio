@@ -14,7 +14,7 @@ This document defines the contribution guidelines for memcurio. All commits, rev
 - TypeScript strict mode; `tsc --noEmit` must pass with zero errors; **no `any`** (enforced by `bun run lint`, rule `noExplicitAny`; if a relaxation is truly needed, use an explicit type assertion and explain why).
 - **No comments** (unless explaining security/concurrency semantics that are not self-evident); prefer self-documenting names over comments.
 - ESM; all local imports must use the `.js` extension; single-responsibility modules; no cross-layer imports (`src/plugin/` may call `src/engine.ts`/`src/api.ts`/`src/core/`, core must not depend on upper layers).
-- After adding files or changing core paths, run: `bun run test` (all green, parallel + per-file isolation; `bun run test:serial` when debugging) + `bun run test:coverage` (the CI gate: floors 90% functions / 93% lines) + `bun run typecheck` (covers src/tests/scripts/client) + `bun run lint` (biome lint: exit code 0 is the gate; fixable style infos such as `lint/style/useTemplate` are reported but advisory — fix them in the files you touch) + `bun run build` + `bun run pack:check`; before a release also `bun run smoke:node`.
+- Run `bun run check:full` after adding files or changing core paths. It verifies workflows, checks types and lint, builds once, runs the parallel and coverage suites, verifies the package allowlist, exercises Node SQLite and runs the offline evaluations. Run `bun run test:durability` separately for the disk and production timeout gate. The standalone `bun run pack:check` still rebuilds. Fix lint errors and address style hints in touched code.
 - Biome is lint-only in this repo (formatter disabled — the codebase uses a compact single-line style); do not run `biome format`, and keep that style in new code.
 - Concurrency safety: all md writes go through the workspace lock + atomic write helpers (`withFileLock`/`atomicWrite`, `src/core/transaction.ts`) and SQLite `withTransaction`; never bypass `withTransaction`.
 - Transaction journal (`transactions.jsonl`, `src/core/transaction.ts`) covers destructive operations that cross process boundaries (e.g. consolidation commits, hard purge). Core write paths are protected by the SQLite `withTransaction` boundary plus the generation manifest protocol (`src/core/generation.ts`): cross-file Markdown + baseline commits are recoverable to "complete old or complete new" from the manifest, and `recoverPendingGenerations` arbitrates. Do not add new core write paths that bypass both mechanisms.
@@ -22,7 +22,20 @@ This document defines the contribution guidelines for memcurio. All commits, rev
 
 ## 3. Testing guidelines
 
-- Test framework: bun test (`bun run test` = `--parallel`, one isolated global per file). Tests must still be isolated (`MEMCURIO_ROOT` save/restore, console stubbing restored in `finally`, DOM via `tests/support/dom.ts` with `restore()`). Do not assume file order or shared process state.
+Use `bun run test` for fast feedback. The package scripts run Bun with an isolated temporary root, including child processes. Linux uses tmpfs at `/dev/shm` and macOS creates a private APFS RAM volume (256 MiB by default). Linux warns and falls back to system temporary storage if the default volume is unavailable. Use `--ram` for strict RAM checks or `--disk` for the regular filesystem. Direct `bun test` bypasses the supervisor.
+
+```sh
+bun run test tests/transaction.test.ts -t 'live holder'
+bun run test --list
+bun run test --jobs 4 --shard 1/3
+bun run check:tests --profile
+```
+
+- `DSH_TEST_JOBS` defaults to the smaller of 8 and the available CPU count. `DSH_TEST_STORAGE` accepts `auto`, `ram` or `disk`. Override the Linux tmpfs path with `DSH_TEST_RAM_DIR` or the macOS capacity with `DSH_TEST_RAM_MIB`.
+- Use `test:serial` for isolated files in a single process and `test:shared` to detect leaks between files. Save and restore `MEMCURIO_ROOT`, restore stubs in `finally`, and use `tests/support/dom.ts` with `restore()` for DOM tests.
+- `--profile` keeps stage timings, JUnit reports and any LCOV data in a unique directory under `.scratch/test-profiles/`. The timing report records elapsed time per stage and summed test durations per file in milliseconds. The runner checks the scheduled file list against JUnit. File shards use a stable hash of the relative path and are numbered from 1 through N (N ≤ 16).
+- Coverage runs the full suite serially with file isolation because Bun can undercount parallel coverage. The Bun summary must reach 90% functions and 93% lines. The LCOV totals for `src/` and `client/` must reach 92% functions and 94% lines. Missing executable TypeScript modules fail the check.
+- `test:disk` uses the same fast contention checks as the default suite. `test:durability` runs the storage subset on disk with real lock deadlines. CI runs this job alongside the main suite. Both gates run before publication.
 - **Fixes must ship with regression tests**: every bug fix includes a test that reproduces the old behavior (module tests live next to their surface — e.g. `tests/plugin.test.ts` for plugin behaviors).
 - Coverage priorities: source-of-truth ↔ index consistency, failure paths (transaction rollback / lock timeout / generation recovery), security boundaries (workspace traversal / injection / permissions).
 - No flaky tests: no fixed sleeps for external processes (use polling + timeout); every process/socket test must clean up explicitly.
