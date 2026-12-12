@@ -262,7 +262,7 @@
   },
   "provenance": null,
   "source": {
-    "gitHead": "7ddad3b5475bc0e769f77f021d4d46810eaeca3f",
+    "gitHead": "be7f00d36e6cccab732355556a96d7195b45b87b",
     "dirtyPaths": 0,
     "note": "clean worktree for src/scripts/client"
   }
