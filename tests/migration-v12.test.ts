@@ -9,7 +9,8 @@
  * - a snapshot failure ABORTS the migration: the store stays at v11 and the old
  *   build can still open it (no snapshot, no version bump).
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,14 +64,10 @@ function migrationChildScript(readyPath: string, goPath: string): string {
     `writeFileSync(${q(readyPath)}, "ready");`,
     "const spin = new Int32Array(new SharedArrayBuffer(4));",
     `while (!existsSync(${q(goPath)})) { Atomics.wait(spin, 0, 0, 2); }`,
-    "try {",
-    `  const idx = await Index.create(${q(dbPath)});`,
-    '  const version = idx.metaGet("schema_version");',
-    "  idx.close();",
-    "  console.log(JSON.stringify({ ok: true, version }));",
-    "} catch (err) {",
-    "  console.log(JSON.stringify({ ok: false, error: String(err instanceof Error ? err.message : err) }));",
-    "}",
+    `const idx = await Index.create(${q(dbPath)});`,
+    'const version = idx.metaGet("schema_version");',
+    "idx.close();",
+    "console.log(JSON.stringify({ ok: true, version }));",
   ].join("\n");
 }
 
@@ -389,6 +386,83 @@ describe("v11 -> v12 migration", () => {
     // The re-run released the lock and took no rollback image (additive repair).
     expect(existsSync(lockPath)).toBe(false);
     expect(snapshotFiles(dir)).toHaveLength(0);
+  });
+
+  for (const replacement of ["absent", "symlink"] as const) {
+    test(`a lock released between lstat and realpath is rechecked when ${replacement}`, () => {
+      const lock = migrationLockPath(dir);
+      writeFileSync(lock, "holder");
+      const realpath = fs.realpathSync;
+      let released = false;
+      const probe = spyOn(fs, "realpathSync").mockImplementation(((path: fs.PathLike) => {
+        if (path === lock && !released) {
+          released = true;
+          unlinkSync(lock);
+          if (replacement === "symlink") symlinkSync(join(dir, "missing"), lock);
+        }
+        return realpath(path);
+      }) as typeof fs.realpathSync);
+      try {
+        if (replacement === "absent") expect(migrationLockPath(dir)).toBe(lock);
+        else expect(() => migrationLockPath(dir)).toThrow(/symlink/);
+        expect(released).toBe(true);
+      } finally {
+        probe.mockRestore();
+      }
+    });
+  }
+
+  test("a missed lock sample cannot reclaim the next holder without checking it", async () => {
+    const seed = await Index.create(dbPath);
+    seed.driver.exec("DROP TABLE memory_fts");
+    seed.close();
+    const lock = migrationLockPath(dir);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+    const stat = fs.statSync;
+    const replacement = JSON.stringify({ pid: 0, at: "new holder" });
+    let released = false;
+    let inspectedReplacement = false;
+    const probe = spyOn(fs, "statSync").mockImplementation(((path: fs.PathLike) => {
+      if (path === lock && !released) {
+        released = true;
+        unlinkSync(lock);
+        try {
+          return stat(lock);
+        } finally {
+          writeFileSync(lock, replacement, { flag: "wx" });
+        }
+      }
+      if (path === lock && fs.readFileSync(lock, "utf8") === replacement) inspectedReplacement = true;
+      return stat(path);
+    }) as typeof fs.statSync);
+    try {
+      const repaired = await Index.create(dbPath);
+      repaired.close();
+      expect(inspectedReplacement).toBe(true);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  test("finishing a repair preserves a replacement migration lock", async () => {
+    const seed = await Index.create(dbPath);
+    seed.driver.exec("DROP TABLE memory_fts");
+    seed.close();
+    const lock = migrationLockPath(dir);
+    const next = JSON.stringify({ pid: process.pid, at: "replacement" });
+    migrationTestSeam.beforeV12RepairProbe = (_driver, context) => {
+      expect(context.lockHeld).toBe(true);
+      unlinkSync(lock);
+      writeFileSync(lock, next, { flag: "wx" });
+    };
+    try {
+      const repaired = await Index.create(dbPath);
+      repaired.close();
+      expect(fs.readFileSync(lock, "utf8")).toBe(next);
+    } finally {
+      migrationTestSeam.beforeV12RepairProbe = undefined;
+    }
   });
 
   test("two processes opening a v12 store that lost memory_fts repair it exactly once (R4V-P2)", async () => {

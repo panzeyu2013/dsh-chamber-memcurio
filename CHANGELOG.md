@@ -19,6 +19,7 @@ This developer preview adds DSH 0.3 support. Existing v12 memory stores require 
 
 ### Fixed
 
+- Handle a migration lock disappearing during concurrent index repair. Verify ownership before releasing or reclaiming the lock.
 - Allow stores to open without SQLite FTS5, including on Node.js 22.13.0. An explicit FTS5 search falls back to lexical retrieval on these builds.
 - Skip database initialization when status detects a non-regular index path or a symlink.
 - Capture session history before queued replay, keep the first event of an empty re-enabled session, and use the host's active model selection when available.

@@ -197,6 +197,9 @@ function stateRelSegments(rel) {
  * validated up front is.
  */
 export function assertStatePath(root, rel) {
+    return checkStatePath(root, rel, true);
+}
+function checkStatePath(root, rel, recheck) {
     const segments = stateRelSegments(rel);
     const absRoot = resolve(root);
     let rootReal;
@@ -230,6 +233,11 @@ export function assertStatePath(root, rel) {
             real = realpathSync(candidate);
         }
         catch (err) {
+            // Another process may release a lock between lstat and realpath.
+            // Recheck the entire path once, including any replacement symlink.
+            if (recheck && index === segments.length - 1 && err.code === "ENOENT") {
+                return checkStatePath(root, rel, false);
+            }
             throw new StateLayoutError(rel, `component ${JSON.stringify(segment)} is unreadable: ${String(err)}`);
         }
         if (real !== rootReal && !real.startsWith(`${rootReal}${sep}`)) {

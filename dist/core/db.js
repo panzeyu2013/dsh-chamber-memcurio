@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, readFileSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { artifactFilenameForId, artifactIdForRolloutKey } from "./artifacts.js";
 import { MIGRATION_LOCK_REL, migrationLockPath, migrationSnapshotPath, pruneMigrationSnapshots } from "./paths.js";
 import { WRITE_BUSY_TIMEOUT_MS, isSqliteBusyError, openDb, openDbSync, runWithSqliteBusyRetry } from "./sqlite.js";
 import { HOSTS } from "./events.js";
 import { redactSecrets } from "./sanitize.js";
+import { lockSnapshot, reclaimStaleLock, tryCreateLock } from "./transaction.js";
 /** Flatten line/column control characters into a space. redactSecrets leaves
  *  \n, \r and \t intact, so a hand-placed note filename or session id could
  *  otherwise forge audit log lines and break `memcurio audit` rendering.
@@ -152,7 +153,7 @@ CREATE INDEX IF NOT EXISTS idx_memory_block_sources_artifact ON memory_block_sou
 CREATE INDEX IF NOT EXISTS idx_memory_blocks_live ON memory_blocks(deleted_at, stale);
 CREATE INDEX IF NOT EXISTS idx_ad_hoc_notes_revoked ON ad_hoc_notes(revoked_at);
 `;
-const V12_WITH_FTS = V12_BASE + `
+const V12_WITH_FTS = `${V12_BASE}
 -- Memory FTS index (B5 fills it; B3 only creates it): rel/line/blocked are
 -- metadata columns (UNINDEXED), text holds the line, grams holds the CJK
 -- bigram tokens so two-character queries can match. unicode61 is the only
@@ -1636,77 +1637,34 @@ function processAlive(pid) {
         return err.code === "EPERM";
     }
 }
-/** Identity of the lock file as one thief observed it. A stale lock is only
- *  removed while this identity is unchanged, so the thief cannot delete a FRESH
- *  lock that another thief created between the staleness probe and the unlink. */
-function migrationLockIdentity(lockPath) {
+function migrationLockIsStale(snapshot) {
+    const ageMs = Date.now() - snapshot.mtimeMs;
+    if (ageMs > MIGRATION_LOCK_STALE_MS)
+        return true;
     try {
-        const stat = statSync(lockPath);
-        return `${String(stat.ino)}:${String(stat.mtimeMs)}:${String(stat.size)}`;
+        const raw = JSON.parse(snapshot.raw);
+        if (typeof raw.pid === "number")
+            return !processAlive(raw.pid);
     }
     catch {
-        return undefined;
+        // An older holder can still be between creating and writing the file.
     }
+    return ageMs > MIGRATION_LOCK_UNREADABLE_GRACE_MS;
 }
-function migrationLockIsStale(lockPath) {
-    let mtimeMs;
-    let identity;
-    try {
-        const stat = statSync(lockPath);
-        mtimeMs = stat.mtimeMs;
-        identity = `${String(stat.ino)}:${String(stat.mtimeMs)}:${String(stat.size)}`;
-    }
-    catch {
-        return { stale: true };
-    }
-    const ageMs = Date.now() - mtimeMs;
-    if (ageMs > MIGRATION_LOCK_STALE_MS) {
-        return { stale: true, identity };
-    }
-    try {
-        const raw = JSON.parse(readFileSync(lockPath, "utf8"));
-        if (typeof raw.pid === "number") {
-            return { stale: !processAlive(raw.pid), identity };
-        }
-    }
-    catch {
-        // unreadable/empty: the holder is between create and write
-    }
-    return { stale: ageMs > MIGRATION_LOCK_UNREADABLE_GRACE_MS, identity };
-}
-/** Run `work` while holding the store's cross-process migration lock (R4V-3).
- *  O_EXCL creation is the mutex; a live holder is waited on (bounded), a dead
- *  one is stolen, and the lock is always released in `finally`. Only the
- *  v11 -> v12 migration path takes it: a healthy v12 open keeps its fast,
- *  state/-free path. */
 function withMigrationLock(root, work) {
     const lockPath = migrationLockPath(root);
     const deadline = Date.now() + MIGRATION_LOCK_WAIT_MS;
-    for (;;) {
-        try {
-            writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: "wx", mode: 0o600 });
-            break;
-        }
-        catch (err) {
-            if (err.code !== "EEXIST") {
-                throw err;
-            }
-        }
-        const verdict = migrationLockIsStale(lockPath);
-        if (verdict.stale) {
-            // Steal only the exact file that was judged stale.
-            if (verdict.identity === undefined || migrationLockIdentity(lockPath) === verdict.identity) {
-                try {
-                    unlinkSync(lockPath);
-                }
-                catch {
-                    // another waiter removed it first: retry the O_EXCL create
-                }
-            }
-            continue;
-        }
+    const holder = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce: randomUUID() });
+    while (!tryCreateLock(lockPath, holder)) {
         if (Date.now() >= deadline) {
             throw new Error(`store migration is still running in another process after ${String(MIGRATION_LOCK_WAIT_MS)}ms (lock ${relative(root, lockPath)}); retry the operation`);
+        }
+        // The contender may already have released its lock. A missing sample
+        // never grants permission to remove a subsequent holder's file.
+        const snapshot = lockSnapshot(migrationLockPath(root));
+        if (snapshot && migrationLockIsStale(snapshot)) {
+            reclaimStaleLock(lockPath, snapshot);
+            continue;
         }
         sleep(MIGRATION_LOCK_POLL_MS);
     }
@@ -1714,12 +1672,9 @@ function withMigrationLock(root, work) {
         return work();
     }
     finally {
-        try {
-            unlinkSync(lockPath);
-        }
-        catch {
-            // released by the stale-steal path already
-        }
+        const own = lockSnapshot(lockPath);
+        if (own?.raw === holder)
+            reclaimStaleLock(lockPath, own);
     }
 }
 function readSchemaVersion(driver) {
