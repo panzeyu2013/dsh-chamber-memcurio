@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { ReactElement } from "react";
 
 import { Context } from "@deepseek-ai/cordis";
-import { standardHookPropName } from "@deepseek-ai/dsh-client-ui-slots";
+import { createClientLoader } from "./support/client-loader.js";
 
 import {
   MemcurioSettingsController,
@@ -65,38 +65,7 @@ function t(key: SettingsKey, params?: Record<string, unknown>): string {
 
 /* ------------------------------------------------- 1. loader contract --- */
 
-interface LoadedBundle {
-  id: string;
-  exports: { apply(ctx: Context): void; inject: string[] };
-}
-
-const seeds: Record<string, unknown> = {
-  react: React,
-  "react/jsx-runtime": await import("react/jsx-runtime"),
-  "react-dom": await import("react-dom"),
-  "react-dom/client": await import("react-dom/client"),
-  "@deepseek-ai/cordis": await import("@deepseek-ai/cordis"),
-  "@deepseek-ai/dsh-client-ui-slots": await import("@deepseek-ai/dsh-client-ui-slots"),
-};
-
-const requiredSpecifiers: string[] = [];
-
-function loadBundleThroughLoader(code: string): LoadedBundle[] {
-  const loaded: LoadedBundle[] = [];
-  (win as unknown as Record<string, unknown>).__ModuleLoader__ = {
-    load(spec: { id: string; factory: (require: (spec: string) => unknown) => unknown }) {
-      const exports = spec.factory((specifier: string) => {
-        requiredSpecifiers.push(specifier);
-        const seed = seeds[specifier];
-        if (seed === undefined) throw new Error(`require("${specifier}") missed the module table`);
-        return seed;
-      });
-      loaded.push({ id: spec.id, exports: exports as LoadedBundle["exports"] });
-    },
-  };
-  new Function("window", code)(win);
-  return loaded;
-}
+const { load: loadBundleThroughLoader, requiredSpecifiers, standardHookPropName } = await createClientLoader(win);
 
 /**
  * Both shipped locales must be registered and every key the committed bundle

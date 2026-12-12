@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
 import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
+import { SessionSeq } from "@deepseek-ai/dsh-session";
 
-import { createTestHost, disposeTestHost } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 import type { TestHost } from "./support/host.js";
 import { memoryWorkspace } from "../src/core/paths.js";
@@ -54,9 +54,7 @@ describe("hostBridge plugin wiring (real ctx)", () => {
     const root = temporaryRoot();
     const workdir = join(root, "workspace");
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("bridge-events"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "bridge-events", { meta: { cwd: workdir } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -136,9 +134,7 @@ describe("hostBridge plugin wiring (real ctx)", () => {
     const workdir = join(root, "workspace");
     writeWorkspaceText(root, "MEMORY.md", "# heading\nkey fact alpha\n");
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("bridge-prestep"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "bridge-prestep", { meta: { cwd: workdir } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",

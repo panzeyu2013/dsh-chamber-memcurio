@@ -14,7 +14,7 @@ import { WorkspaceGateMeta } from "../src/plugin/workspace-gate-meta.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
 import { workspaceStoreRoot } from "../src/plugin/scope.js";
 import { workspaceLookupKeys } from "../src/plugin/workspace-policy.js";
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne } from "./support/host.js";
 
 const plugin = await import("../src/plugin/index.js");
 
@@ -43,9 +43,7 @@ function preStepPayload(session: unknown): {
 
 async function boot(overrides: unknown, workdir: string | undefined, root = temp()) {
   const host = await createTestHost();
-  const session = host.ctx.sessions.prepare(SessionId("gate-session"), { meta: workdir === undefined ? {} : { cwd: workdir } });
-  const detach = host.ctx.sessions.enter(session);
-  host.ctx.sessions.announce(session);
+  const { session, detach } = await createLiveSession(host.ctx, "gate-session", { meta: workdir === undefined ? {} : { cwd: workdir } });
   const fiber = await host.ctx.plugin(plugin, { root, scope: "workspace", workspaceOverrides: overrides } as never);
   await host.ctx.sessions.flush(session);
   return { ...host, root, session, detach, fiber };
@@ -93,9 +91,7 @@ describe("workspace memory gate", () => {
     mkdirSync(b, { recursive: true });
     const host = await createTestHost();
     hostCtx = host.ctx;
-    const sessionA = host.ctx.sessions.prepare(SessionId("global-a"), { meta: { cwd: a } });
-    const detachA = host.ctx.sessions.enter(sessionA);
-    host.ctx.sessions.announce(sessionA);
+    const { session: sessionA, detach: detachA } = await createLiveSession(host.ctx, "global-a", { meta: { cwd: a } });
     let fiber: { dispose: () => Promise<void> } | undefined;
     let detachB: (() => void) | undefined;
     try {
@@ -105,9 +101,8 @@ describe("workspace memory gate", () => {
       await host.ctx.sessions.flush(sessionA);
       // The shared store now records workspace A as its origin. A second
       // workspace must still be served: global scope intentionally shares it.
-      const sessionB = host.ctx.sessions.prepare(SessionId("global-b"), { meta: { cwd: b } });
-      detachB = host.ctx.sessions.enter(sessionB);
-      host.ctx.sessions.announce(sessionB);
+      const { session: sessionB, detach: releaseB } = await createLiveSession(host.ctx, "global-b", { meta: { cwd: b } });
+      detachB = releaseB;
       await host.ctx.sessions.flush(sessionB);
       const result = await executeOne(host.ctx, {
         callId: ToolCallId("global-b-status"),
@@ -169,9 +164,7 @@ describe("workspace memory gate", () => {
     const key = workspaceLookupKeys(workdir)[0] as string;
     const host = await createTestHost();
     hostCtx = host.ctx;
-    const session = host.ctx.sessions.prepare(SessionId("default-session"), { meta: { cwd: workdir } });
-    const detach = host.ctx.sessions.enter(session);
-    host.ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(host.ctx, "default-session", { meta: { cwd: workdir } });
     const store = workspaceStoreRoot(base, workdir, "workspace");
     let fiber: { dispose: () => Promise<void> } | undefined;
     try {
@@ -207,6 +200,10 @@ describe("workspace memory gate", () => {
       expect(existsSync(indexDb(store))).toBe(true);
       const ok = await statusFor(session);
       expect(ok.isError).toBe(false);
+      const first = createUserMessage({ content: [{ type: "text", text: "first live message" }], source: { kind: "user" } });
+      expect(Number(session.append("user/message", first, { surfaceOp: "append" }).seq)).toBe(0);
+      await host.ctx.sessions.flush(session);
+      expect(JSON.stringify(hostBridgeForRoot(base)?.evidenceSnapshot(session.id))).toContain("first live message");
       // Default-off must not replay the closed window after a restart.
       const user = createUserMessage({ content: [{ type: "text", text: "default-off history" }], source: { kind: "user" } });
       const seeded = {
@@ -215,7 +212,7 @@ describe("workspace memory gate", () => {
         snapshotEvents: () => [{ type: "user/message", seq: 0, time: Date.now(), data: user }],
       };
       host.ctx.emit("session/created", seeded as never);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await host.ctx.parallel("session/flush", seeded as never);
       expect(hostBridgeForRoot(base)?.evidenceSnapshot("default-off-seeded") ?? []).toHaveLength(0);
     } finally {
       detach();
@@ -264,7 +261,7 @@ describe("workspace memory gate", () => {
         workspaceOverrides: { [key]: { enabled: true } },
       } as never);
       host.ctx.emit("session/created", session as never);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await host.ctx.parallel("session/flush", session as never);
       const bridge = hostBridgeForRoot(base);
       expect(bridge?.evidenceSnapshot("seeded-session") ?? []).toHaveLength(0);
       await fiber.dispose();
@@ -298,7 +295,7 @@ describe("workspace memory gate", () => {
         workspaceOverrides: { [key]: { enabled: true } },
       } as never);
       host.ctx.emit("session/created", session as never);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await host.ctx.parallel("session/flush", session as never);
       writeWorkspaceText(workspaceStoreRoot(base, workdir, "workspace"), "memory_summary.md", "# Summary\n\nAlready injected in this window.\n");
       const step = preStepPayload(session);
       const decision = await host.ctx.waterfall(step.carrier as never, "agent/pre-step", step.payload as never, step.next);
@@ -319,14 +316,9 @@ describe("workspace memory gate", () => {
     const key = workspaceLookupKeys(workdir)[0] as string;
     const pre = createUserMessage({ content: [{ type: "text", text: "pre-enable-history" }], source: { kind: "user" } });
     const off = createUserMessage({ content: [{ type: "text", text: "off-window-marker" }], source: { kind: "user" } });
-    let events: unknown[] = [{ type: "user/message", seq: 0, time: Date.now(), data: pre }];
-    const session = {
-      id: SessionId("replay-late-session"),
-      header: { cwd: workdir },
-      snapshotEvents: () => events,
-    };
     const host = await createTestHost();
-    hostCtx = host.ctx;
+    const { session, detach } = await createLiveSession(host.ctx, "replay-late-session", { meta: { cwd: workdir } });
+    session.append("user/message", pre, { surfaceOp: "append" });
     let overrides: Record<string, { enabled: boolean }> = {};
     const config = {
       root: base,
@@ -341,28 +333,20 @@ describe("workspace memory gate", () => {
       },
     };
     let fiber: { dispose: () => Promise<void> } | undefined;
-    const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     try {
-      fiber = (await host.ctx.plugin(wrapper as never, {} as never)) as unknown as { dispose: () => Promise<void> };
-      host.ctx.emit("session/created", session as never);
-      await wait(50);
+      fiber = await host.ctx.plugin(wrapper as never, {} as never);
+      await host.ctx.sessions.flush(session);
       overrides = { [key]: { enabled: false } };
       (host.ctx.emit as unknown as (name: string) => void)("loader/volatile-update");
-      await wait(50);
-      events = [...events, { type: "user/message", seq: 6, time: Date.now(), data: off }];
+      const late = session.append("user/message", off, { surfaceOp: "append" });
       overrides = { [key]: { enabled: true } };
       (host.ctx.emit as unknown as (name: string) => void)("loader/volatile-update");
-      await wait(50);
-      (host.ctx.emit as unknown as (name: string, ...args: unknown[]) => void)("session/event", session, {
-        type: "user/message",
-        seq: 6,
-        time: Date.now(),
-        data: off,
-      });
-      await wait(100);
-      const evidence = hostBridgeForRoot(base)?.evidenceSnapshot("replay-late-session") ?? [];
-      expect(evidence.some((entry) => JSON.stringify(entry).includes("off-window-marker"))).toBe(false);
+      host.ctx.emit("session/event", session, late);
+      await host.ctx.sessions.flush(session);
+      const evidence = hostBridgeForRoot(base)?.evidenceSnapshot(session.id) ?? [];
+      expect(JSON.stringify(evidence)).not.toContain("off-window-marker");
     } finally {
+      detach();
       await fiber?.dispose();
       await disposeTestHost(host.fibers);
     }
@@ -384,7 +368,7 @@ describe("workspace memory gate", () => {
       };
       const fiber = await host.ctx.plugin(plugin, { root: base, scope: "workspace" } as never);
       host.ctx.emit("session/created", session as never);
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await host.ctx.parallel("session/flush", session as never);
       const store = workspaceStoreRoot(base, workdir, "workspace");
       expect(existsSync(indexDb(store))).toBe(false);
       await fiber.dispose();
@@ -409,7 +393,7 @@ describe("workspace memory gate", () => {
       };
       const fiber = await host.ctx.plugin(plugin, { root: base, scope: "workspace" } as never);
       host.ctx.emit("session/created", session as never);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await host.ctx.parallel("session/flush", session as never);
       const bridge = hostBridgeForRoot(base);
       expect((bridge?.evidenceSnapshot("replayed-session") ?? []).length).toBeGreaterThan(0);
       await fiber.dispose();

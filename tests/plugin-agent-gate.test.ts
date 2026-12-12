@@ -53,11 +53,12 @@ describe("agent tool visibility gate", () => {
       workspaceOverrides: { [key]: { enabled: false } },
     } as never);
     try {
-      expect(host.ctx.tools.schemas(agentKey).map((schema) => schema.name)).not.toContain("memory_search");
+      expect(host.ctx.tools.getAll(agentKey).map((tool) => tool.name)).not.toContain("memory_search");
       expect(host.ctx.tools.get("memory_search", agentKey)).toBeUndefined();
 
       await fiber.update({ root: base, scope: "workspace", workspaceOverrides: {} } as never);
       await fiber.await();
+      expect(host.ctx.tools.getAll(agentKey).map((tool) => tool.name)).toContain("memory_search");
       expect(host.ctx.tools.get("memory_search", agentKey)).toBeDefined();
     } finally {
       await fiber.dispose();

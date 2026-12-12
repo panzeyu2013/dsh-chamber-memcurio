@@ -23,7 +23,7 @@ import { markRecoveryPending } from "../src/core/generation.js";
 import { ensureLayout, indexDb } from "../src/core/paths.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
 
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne, prepareSession } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 
 const plugin = await import("../src/plugin/index.js");
@@ -49,9 +49,7 @@ describe("telemetry and session routes", () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
     const workdir = join(root, "workspace");
-    const session = ctx.sessions.prepare(SessionId("relative-telemetry"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "relative-telemetry", { meta: { cwd: workdir } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -103,9 +101,7 @@ describe("telemetry and session routes", () => {
   test("degrades gracefully when pre-step injection fails", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-degrade"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-degrade", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -150,9 +146,7 @@ describe("telemetry and session routes", () => {
   test("a degraded static injection audits once and warns once across retried steps (P2-3)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-degrade-audit"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-degrade-audit", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -211,9 +205,7 @@ describe("telemetry and session routes", () => {
   test("prunes compacted-away messages from extraction evidence", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prune-shadowed"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prune-shadowed", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -282,9 +274,7 @@ describe("telemetry and session routes", () => {
   test("counts native read-tool reads of memory files as usage telemetry", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("read-telemetry"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "read-telemetry", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -337,9 +327,7 @@ describe("telemetry and session routes", () => {
   test("assistant text is never parsed for citation telemetry", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("citation-telemetry"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "citation-telemetry", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -554,17 +542,15 @@ describe("telemetry and session routes", () => {
         surfaceOp: "append",
       },
     ];
-    const session = ctx.sessions.prepare(SessionId("real-seed-adoption"), { meta: { cwd: workdir }, seed });
+    const { session, detach } = await createLiveSession(ctx, "real-seed-adoption", { meta: { cwd: workdir }, seed });
     // Pre-0.1.7 seals constructor seeds with an unpublished session/end-seed
     // marker at the first live seq; the adoption replay must tolerate it.
     {
-      const seededSnapshot = session.snapshotEvents();
+      const seededSnapshot = await session.readEvents();
       const marker = seededSnapshot.find((event) => event.type === "session/end-seed");
       expect(marker).toBeDefined();
       expect(marker?.seq).toBe(SessionSeq(session.firstLiveSeq));
     }
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -606,9 +592,7 @@ describe("telemetry and session routes", () => {
   test("prunes evidence shadowed by model-free compaction/prune events", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prune-model-free"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prune-model-free", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -651,9 +635,7 @@ describe("telemetry and session routes", () => {
   test("runs the turn/end worker chain (idle checkpoint, drain, consolidation)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("worker-chain"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "worker-chain", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -706,9 +688,7 @@ describe("telemetry and session routes", () => {
   test("does not count failed tool executions as usage", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("failed-tool"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "failed-tool", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -758,9 +738,7 @@ describe("telemetry and session routes", () => {
   test("follows the session request/header route for worker calls", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("route-tracking"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "route-tracking", { meta: { cwd: join(root, "workspace") } });
     // No pinned provider/model: the worker must follow the logged route.
     const pluginFiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: false });
     await ctx.sessions.flush(session);
@@ -794,30 +772,30 @@ describe("telemetry and session routes", () => {
     }
   });
 
-  test("never lets the agent's creation-time route override the session route", async () => {
+  test.each(["request/header", "modelSelection"])("prefers the session route from %s to the agent default", async (source) => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("route-precedence"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "route-precedence", { meta: { cwd: join(root, "workspace") } });
     // No pinned route: the worker must follow the session, not AgentOptions.
     const pluginFiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: true });
     await ctx.sessions.flush(session);
 
     const msg = createUserMessage({ content: [{ type: "text", text: "hello" }], source: { kind: "user" } });
     ctx.emit("session/event", session, { type: "user/message", seq: SessionSeq(0), time: Date.now(), data: msg, surfaceOp: "append" });
-    // The route this session actually runs: the last applied request header.
-    ctx.emit("session/event", session, {
-      type: "request/header",
-      seq: SessionSeq(1),
-      time: Date.now(),
-      data: { header: { config: { provider: "session-provider", model: "session-model" } }, reason: "initial" },
-    });
+    const route = { provider: "session-provider", model: "session-model" };
+    if (source === "request/header") {
+      ctx.emit("session/event", session, {
+        type: "request/header",
+        seq: SessionSeq(1),
+        time: Date.now(),
+        data: { header: { config: route }, reason: "initial" },
+      });
+    }
 
     // A pre-step carrying the agent's creation-time default (what
     // `dsh-agent-default-model` puts in AgentOptions in a web profile).
     const agent = { session, options: { provider: "deepseek-official", model: "deepseek-flash" } } as never;
-    const payload = { agent, messages: [msg], turn: 1, step: 1, signal: new AbortController().signal } as never;
+    const payload = { agent, modelSelection: source === "modelSelection" ? route : undefined, messages: [msg], turn: 1, step: 1, signal: new AbortController().signal } as never;
     const carrier = { [Context.filter]: () => false } as never;
     const defaultNext = async (): Promise<PreStepDecision> => ({ kind: "enter", messages: [msg] });
     const decision = await ctx.waterfall(carrier, "agent/pre-step", payload, defaultNext);
@@ -845,9 +823,7 @@ describe("telemetry and session routes", () => {
   test("a later model/selection supersedes the header route it will run under", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("route-selection"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "route-selection", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: false });
     await ctx.sessions.flush(session);
 
@@ -893,7 +869,7 @@ describe("telemetry and session routes", () => {
     const msg = createUserMessage({ content: [{ type: "text", text: "hello" }], source: { kind: "user" } });
     // Adoption replays the log instead of the live listener, so the seed fold
     // needs its own regression: dropping the selection branch here is silent.
-    const session = ctx.sessions.prepare(SessionId("route-adopted"), {
+    const { session, detach } = await createLiveSession(ctx, "route-adopted", {
       meta: { cwd: join(root, "workspace") },
       seed: [
         { type: "user/message", seq: SessionSeq(0), time: Date.now(), data: msg, surfaceOp: "append" },
@@ -911,8 +887,6 @@ describe("telemetry and session routes", () => {
         },
       ],
     } as never);
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: true });
     await ctx.sessions.flush(session);
 
@@ -946,9 +920,7 @@ describe("telemetry and session routes", () => {
   test("a malformed route payload never throws inside the session listener", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("route-malformed"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "route-malformed", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: false });
     await ctx.sessions.flush(session);
 
@@ -1050,9 +1022,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("a MEMORY.md read maps its line range to the block's cited rollout; read+cite dedupe per turn", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("usage-read-block"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "usage-read-block", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1097,9 +1067,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("a memory_search hit inside a MEMORY.md block bumps that block's cited rollout", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("usage-search-block"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "usage-search-block", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1126,9 +1094,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("a read blocked by the injection scan does not count usage (R1P-4)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("usage-blocked-read"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "usage-blocked-read", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1174,9 +1140,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("a recovery-pending placeholder read does not count usage (R1P-4)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("usage-degraded-read"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "usage-degraded-read", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1205,9 +1169,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("search/list/cite report the degraded read face consistently (R2-P3)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("usage-degraded-face"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "usage-degraded-face", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1267,9 +1229,7 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("memory_cite degrades instead of throwing when MEMORY.md is a directory (C7 P2-4)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("cite-memory-dir"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "cite-memory-dir", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1304,11 +1264,9 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("memory_cite degrades when the memory workspace is not a directory (ENOTDIR)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("cite-workspace-file"), {
+    const { session, detach } = await createLiveSession(ctx, "cite-workspace-file", {
       meta: { cwd: join(root, "workspace") },
     });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1344,11 +1302,9 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("a directory at memory_summary.md does not break memory_cite", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("cite-summary-dir"), {
+    const { session, detach } = await createLiveSession(ctx, "cite-summary-dir", {
       meta: { cwd: join(root, "workspace") },
     });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1383,11 +1339,9 @@ describe("A4 MEMORY.md usage through the native tools", () => {
   test("the store-fault filter is bounded: caller errors and aborts still fail memory_cite", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("cite-bounded-filter"), {
+    const { session, detach } = await createLiveSession(ctx, "cite-bounded-filter", {
       meta: { cwd: join(root, "workspace") },
     });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1451,14 +1405,10 @@ describe("A11 subagent summary-lite and extraction policy", () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
     const workdir = join(root, "workspace");
-    const parent = ctx.sessions.prepare(SessionId("a11-parent"), { meta: { cwd: workdir } });
-    const parentDetach = ctx.sessions.enter(parent);
-    ctx.sessions.announce(parent);
-    const child = ctx.sessions.prepare(SessionId("a11-child"), {
+    const { session: parent, detach: parentDetach } = await createLiveSession(ctx, "a11-parent", { meta: { cwd: workdir } });
+    const { session: child, detach: childDetach } = await createLiveSession(ctx, "a11-child", {
       meta: { cwd: workdir, origin: "subagent", delegationDepth: 1 },
     });
-    const childDetach = ctx.sessions.enter(child);
-    ctx.sessions.announce(child);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1522,12 +1472,10 @@ describe("A11 subagent summary-lite and extraction policy", () => {
   }): Promise<ExtractionProbe> {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("a11-extract"), {
+    const { session, detach } = await createLiveSession(ctx, "a11-extract", {
       meta: { cwd: join(root, "workspace"), ...options.meta } as never,
       ...(options.seed === undefined ? {} : { seed: options.seed }),
     });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1651,12 +1599,10 @@ describe("A11 subagent summary-lite and extraction policy", () => {
         surfaceOp: "append",
       },
     ];
-    const session = ctx.sessions.prepare(SessionId("a11-replay-skip"), {
+    const { session, detach } = await createLiveSession(ctx, "a11-replay-skip", {
       meta: { cwd: join(root, "workspace"), origin: "subagent", delegationDepth: 1 },
       seed,
     } as never);
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -1694,15 +1640,15 @@ describe("A11 subagent classification (durable header)", () => {
   test("only origin/delegationDepth classify a session as a subagent (R1P-2)", async () => {
     const { ctx, fibers } = await runtime();
     const prepare = (id: string, meta: Record<string, unknown>) =>
-      ctx.sessions.prepare(SessionId(id), { meta: { cwd: "/tmp/memcurio-a11", ...meta } as never });
+      prepareSession(ctx, id, { meta: { cwd: "/tmp/memcurio-a11", ...meta } });
     try {
       // The host documents that parentSession presence alone does NOT classify
       // a Session as a subagent (ordinary forks retain their source id).
-      expect(plugin.isSubagentSession(prepare("a11-fork-only", { parentSession: "parent-session" }))).toBe(false);
-      expect(plugin.isSubagentSession(prepare("a11-top-level", {}))).toBe(false);
-      expect(plugin.isSubagentSession(prepare("a11-origin", { origin: "subagent" }))).toBe(true);
-      expect(plugin.isSubagentSession(prepare("a11-depth", { delegationDepth: 1 }))).toBe(true);
-      expect(plugin.isSubagentSession(prepare("a11-nested", { origin: "subagent", delegationDepth: 2 }))).toBe(true);
+      expect(plugin.isSubagentSession(await prepare("a11-fork-only", { parentSession: "parent-session" }))).toBe(false);
+      expect(plugin.isSubagentSession(await prepare("a11-top-level", {}))).toBe(false);
+      expect(plugin.isSubagentSession(await prepare("a11-origin", { origin: "subagent" }))).toBe(true);
+      expect(plugin.isSubagentSession(await prepare("a11-depth", { delegationDepth: 1 }))).toBe(true);
+      expect(plugin.isSubagentSession(await prepare("a11-nested", { origin: "subagent", delegationDepth: 2 }))).toBe(true);
     } finally {
       await disposeFibers(fibers);
     }
@@ -1725,11 +1671,9 @@ describe("FTS preview backend wiring (B5)", () => {
     };
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("preview-backend-wiring"), {
+    const { session, detach } = await createLiveSession(ctx, "preview-backend-wiring", {
       meta: { cwd: join(root, "workspace") },
     });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
     let pluginFiber: { dispose: () => Promise<void> } | undefined;
     try {
       pluginFiber = await ctx.plugin(plugin, {

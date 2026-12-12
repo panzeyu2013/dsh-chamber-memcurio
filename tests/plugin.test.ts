@@ -4,14 +4,16 @@ import { join } from "node:path";
 
 import { CompactionId } from "@deepseek-ai/dsh-compaction";
 import { ToolCallId, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
-import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
+import { SessionSeq } from "@deepseek-ai/dsh-session";
+import type { SessionEvent } from "@deepseek-ai/dsh-session";
 
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { SUPPORTED_HOSTS } from "../scripts/compat-hosts.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne, prepareSession } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 import { Index } from "../src/core/db.js";
 import { ensureLayout, indexDb, memoryWorkspace } from "../src/core/paths.js";
 import { recordStoreOrigin } from "../src/core/store-meta.js";
+import { hasVisibleInjection } from "../src/plugin/session-history.js";
 import { settingsView } from "../src/plugin/settings.js";
 import * as api from "../src/api.js";
 import { workspaceStoreRoot } from "../src/plugin/scope.js";
@@ -52,6 +54,27 @@ function runtime(): ReturnType<typeof createTestHost> {
 
 const disposeFibers = disposeTestHost;
 
+const compactionSummary = (id: ReturnType<typeof CompactionId>, text: string, seq: number): SessionEvent<"compaction/summary"> => ({
+  type: "compaction/summary",
+  seq: SessionSeq(seq),
+  time: Date.now(),
+  data: {
+    compactionId: id,
+    summary: [{ type: "text", text }],
+    shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) },
+    shadowedSeqs: [],
+    shadowedTokenCount: 0,
+    provider: "test",
+    model: "test",
+  },
+});
+const compactionEnd = (id: ReturnType<typeof CompactionId>, seq: number, error?: string): SessionEvent<"compaction/end"> => ({
+  type: "compaction/end",
+  seq: SessionSeq(seq),
+  time: Date.now(),
+  data: { compactionId: id, turn: null, ...(error === undefined ? {} : { error }) },
+});
+
 describe("DSH plugin contract", () => {
   test("publishes an activatable bundle manifest", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -59,49 +82,29 @@ describe("DSH plugin contract", () => {
       peerDependencies?: Record<string, string>;
     };
     expect(manifest.dsh?.bundle?.patch).toBe("./cordis.patch.yml");
-    // Peer contracts must track the DSH releases this package is validated
-    // against (bumped together with the root devDependencies). The 0.2.3 alpha
-    // host ships Cordis 4.2.0-alpha.1, and the 0.2.2 stable line ships 4.1.0;
-    // both must satisfy the peer.
     expect(manifest.peerDependencies?.["@deepseek-ai/cordis"]).toBe("^4.1.0 || ~4.2.0-alpha.1");
     for (const pkg of ["dsh-agent", "dsh-compaction", "dsh-llm", "dsh-session", "dsh-tools", "dsh-settings"]) {
-      expect(manifest.peerDependencies?.[`@deepseek-ai/${pkg}`]).toBe("^0.2.2-rc.3");
+      const range = manifest.peerDependencies?.[`@deepseek-ai/${pkg}`] ?? "";
+      expect(range).toBe("^0.2.2-rc.3 || ^0.2.3-alpha.1 || ^0.3.0-alpha.1");
+      for (const host of SUPPORTED_HOSTS) expect(Bun.semver.satisfies(host, range)).toBe(true);
     }
   });
 
   test("the published peers pass the runtime compatibility gate", async () => {
     const { evaluatePluginCompatibility } = await import("@deepseek-ai/dsh-app-boot");
-    const artifact = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as object;
-    // dsh-app-boot compares every @deepseek-ai/dsh* peer against the single
-    // running dsh version (prereleases included); `dsh plugin add` rejects a
-    // mismatch and the boot preflight disables the bundle. The gate is what
-    // makes "peer range" an installability contract, not just a type hint.
-    for (const runtime of ["0.2.2-rc.3", "0.2.2-rc.5", "0.2.2", "0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-rc.1", "0.2.3"]) {
+    const artifact = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      peerDependencies: Record<string, string>;
+    };
+    expect(evaluatePluginCompatibility(artifact)).toBeUndefined();
+    for (const runtime of [...SUPPORTED_HOSTS, "0.2.2", "0.2.3-alpha.1", "0.2.3-rc.1", "0.2.3", "0.3.0-rc.1", "0.3.0"]) {
       expect(evaluatePluginCompatibility(artifact, {}, runtime)).toBeUndefined();
     }
-    // The floor is deliberate and one-way: this package targets the 0.2.2 line
-    // and everything after it, so older 0.2.x hosts are rejected and the runtime
-    // upgrade and the plugin swap have to happen as one pair. The caret upper
-    // bound also rejects the next 0.3 line; cordis is not judged.
-    for (const runtime of ["0.2.2-rc.2", "0.2.2-rc.1", "0.2.1", "0.3.0-rc.1", "0.3.0", "0.4.0-rc.1"]) {
-      expect(evaluatePluginCompatibility(artifact, {}, runtime)).toBeDefined();
+    const peers = Object.fromEntries(Object.entries(artifact.peerDependencies).filter(([name]) => name.startsWith("@deepseek-ai/dsh-")));
+    for (const runtime of ["0.1.7-rc.2", "0.2.2-rc.2", "0.2.2-rc.1", "0.2.1", "0.3.0-alpha.0", "0.4.0-alpha.1", "0.4.0"]) {
+      expect(evaluatePluginCompatibility(artifact, {}, runtime)?.requirements).toEqual(peers);
     }
-    const issue = evaluatePluginCompatibility(artifact, {}, "0.1.7-rc.2");
-    // Newer gate lines name the diagnostic `requirements` instead of `peers`;
-    // read whichever shape the installed gate exposes. It still fails closed
-    // when neither field names the peers.
-    const unmet =
-      (issue as { requirements?: Record<string, string> } | undefined)?.requirements ??
-      (issue as { peers?: Record<string, string> } | undefined)?.peers;
-    expect(unmet).toEqual({
-      "@deepseek-ai/dsh-agent": "^0.2.2-rc.3",
-      "@deepseek-ai/dsh-compaction": "^0.2.2-rc.3",
-      "@deepseek-ai/dsh-llm": "^0.2.2-rc.3",
-      "@deepseek-ai/dsh-session": "^0.2.2-rc.3",
-      "@deepseek-ai/dsh-settings": "^0.2.2-rc.3",
-      "@deepseek-ai/dsh-tools": "^0.2.2-rc.3",
-    });
   });
+
   test("the client row addresses the system-prompt section the host registers", async () => {
     const { GUIDE_SECTION_NAME } = await import("../client/ui/guide-row.js");
     expect(GUIDE_SECTION_NAME).toBe(plugin.MEMCURIO_READ_PATH_SECTION);
@@ -130,13 +133,27 @@ describe("DSH plugin contract", () => {
     expect(() => plugin.apply({} as never, { root: "" } as never)).toThrow("root must be a non-empty string");
   });
 
+  test("legacy replay pairs each summary with its own successful compaction", () => {
+    const first = CompactionId("first");
+    const second = CompactionId("second");
+    const injection = createUserMessage({ source: { kind: "memcurio" }, content: [{ type: "text", text: "summary" }] });
+    const covering = compactionSummary(first, "replacement", 1);
+    const events: SessionEvent[] = [
+      { type: "user/message", seq: SessionSeq(0), time: Date.now(), data: injection, surfaceOp: "append" },
+      { ...covering, data: { ...covering.data, shadowedSeqs: [SessionSeq(0)] } },
+      compactionSummary(second, "unrelated", 2),
+      compactionEnd(second, 3),
+    ];
+    expect(hasVisibleInjection({}, events)).toBe(true);
+    expect(hasVisibleInjection({}, [...events, compactionEnd(first, 4, "aborted")])).toBe(true);
+    expect(hasVisibleInjection({}, [...events, compactionEnd(first, 4)])).toBe(false);
+  });
+
   test("adopts live sessions, pairs compaction summaries, and drains on dispose", async () => {
     const root = temporaryRoot();
     const workdir = join(root, "workspace");
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("dsh-review"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "dsh-review", { meta: { cwd: workdir } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -148,30 +165,10 @@ describe("DSH plugin contract", () => {
 
     const failedId = CompactionId("failed");
     const successfulId = CompactionId("successful");
-    const summary = (id: ReturnType<typeof CompactionId>, text: string, seq: number): SessionEvent<"compaction/summary"> => ({
-      type: "compaction/summary",
-      seq: SessionSeq(seq),
-      time: Date.now(),
-      data: {
-        compactionId: id,
-        summary: [{ type: "text", text }],
-        shadowedRange: { start: SessionSeq(0), end: SessionSeq(0) },
-        shadowedSeqs: [],
-        shadowedTokenCount: 0,
-        provider: "test",
-        model: "test",
-      },
-    });
-    const end = (id: ReturnType<typeof CompactionId>, seq: number, error?: string): SessionEvent<"compaction/end"> => ({
-      type: "compaction/end",
-      seq: SessionSeq(seq),
-      time: Date.now(),
-      data: { compactionId: id, turn: null, ...(error === undefined ? {} : { error }) },
-    });
-    ctx.emit("session/event", session, summary(failedId, "discarded summary", 0));
-    ctx.emit("session/event", session, end(failedId, 1, "provider failed"));
-    ctx.emit("session/event", session, summary(successfulId, "committed summary", 2));
-    ctx.emit("session/event", session, end(successfulId, 3));
+    ctx.emit("session/event", session, compactionSummary(failedId, "discarded summary", 0));
+    ctx.emit("session/event", session, compactionEnd(failedId, 1, "provider failed"));
+    ctx.emit("session/event", session, compactionSummary(successfulId, "committed summary", 2));
+    ctx.emit("session/event", session, compactionEnd(successfulId, 3));
     await ctx.sessions.flush(session);
 
     const originalConsoleWarn = console.warn;
@@ -196,9 +193,7 @@ describe("DSH plugin contract", () => {
 
   test("surfaces queued failures at the DSH flush boundary", async () => {
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("flush-failure"), { meta: { cwd: "/tmp" } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "flush-failure", { meta: { cwd: "/tmp" } });
     const pluginFiber = await ctx.plugin(plugin, {
       root: "/dev/null/memcurio-dsh-review",
       scope: "global",
@@ -222,29 +217,16 @@ describe("DSH plugin contract", () => {
       provider: "test",
       model: "test",
     });
-    const id = SessionId("adoption-race");
-    const events: SessionEvent[] = [];
-    const session = {
-      id,
-      header: { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd: join(root, "workspace") },
-      snapshotEvents() { return Object.freeze([...events]); },
-    } as unknown as Session;
-    ctx.emit("session/created", session);
+    const session = await prepareSession(ctx, "adoption-race", { meta: { cwd: join(root, "workspace") } });
+    const detach = ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
     const message = createUserMessage({ content: [{ type: "text", text: "one copy" }], source: { kind: "user" } });
-    const event: SessionEvent<"user/message"> = {
-      type: "user/message",
-      seq: SessionSeq(0),
-      time: Date.now(),
-      data: message,
-      surfaceOp: "append",
-    };
-    events.push(event);
-    ctx.emit("session/event", session, event);
-    await ctx.parallel("session/flush", session);
+    session.append("user/message", message, { surfaceOp: "append" });
+    await ctx.sessions.flush(session);
     const originalConsoleWarn = console.warn;
     console.warn = () => undefined;
     try {
-      ctx.emit("session/disposed", session);
+      detach();
       await pluginFiber.dispose();
     } finally {
       console.warn = originalConsoleWarn;
@@ -284,9 +266,7 @@ describe("DSH plugin contract", () => {
   test("retire drains extractions but never degrades Phase-2 work inside the retire budget", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("auto-consolidate"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "auto-consolidate", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -324,9 +304,7 @@ describe("DSH plugin contract", () => {
   test("collects only user-authored messages as extraction evidence", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("evidence-filter"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "evidence-filter", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -436,9 +414,7 @@ describe("DSH plugin contract", () => {
       seedIdx.close();
     }
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("pre-existing"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "pre-existing", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -486,9 +462,7 @@ describe("DSH plugin contract", () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
     const workdir = join(root, "w1");
-    const session = ctx.sessions.prepare(SessionId("workspace-isolated"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "workspace-isolated", { meta: { cwd: workdir } });
     // scope defaults to "workspace"
     const pluginFiber = await ctx.plugin(plugin, { root, injectContext: false, provider: "test", model: "test" });
     await ctx.sessions.flush(session);
@@ -507,9 +481,7 @@ describe("DSH plugin contract", () => {
     ensureLayout(root);
     await api.integrationRemember(root, "bootstrap note");
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("bootstrap-trigger"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { detach } = await createLiveSession(ctx, "bootstrap-trigger", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -614,9 +586,7 @@ describe("DSH plugin contract", () => {
   test("an event-lane failure surfaces once and does not poison the session", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("sticky-failure"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "sticky-failure", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",

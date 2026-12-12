@@ -1,11 +1,6 @@
 // Browser-half build: esbuild bundles client/entry.ts into the official
 // window.__ModuleLoader__.load({ id, factory }) artifact at lib/client.js.
 //
-// Externals mirror the frozen platform seed table (PLATFORM_MODULES in the
-// dsh client shell): the loader serves exactly those specifiers from its seed
-// table, and a third-party bundle may require nothing else. The bundle's
-// @deepseek-ai/* imports are type-only by construction.
-//
 // Runs under node (CI) or bun (local): both execute the esbuild JS API.
 // `buildClientBundle` is exported so tests can assert the committed artifact
 // is exactly the current output (a stale lib/client.js would otherwise ship an

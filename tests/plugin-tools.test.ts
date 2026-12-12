@@ -11,12 +11,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { ToolCallId } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
 
 import { Index } from "../src/core/db.js";
 import { ensureLayout, indexDb } from "../src/core/paths.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne } from "./support/host.js";
 import type { TestHost } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 
@@ -39,11 +38,9 @@ async function boot(): Promise<Harness> {
   const root = temp.root("memcurio-tools-");
   ensureLayout(root);
   const host = await createTestHost();
-  const session = host.ctx.sessions.prepare(SessionId("tools-session"), {
+  const { session, detach } = await createLiveSession(host.ctx, "tools-session", {
     meta: { cwd: join(root, "workspace") },
   });
-  const detach = host.ctx.sessions.enter(session);
-  host.ctx.sessions.announce(session);
   const fiber = await host.ctx.plugin(plugin, {
     root,
     scope: "global",

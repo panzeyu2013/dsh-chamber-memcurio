@@ -13,18 +13,26 @@ import { Context } from "@deepseek-ai/cordis";
 import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
 import { CompactionId } from "@deepseek-ai/dsh-compaction";
 import { ToolCallId, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
-import type { SessionEvent } from "@deepseek-ai/dsh-session";
+import { SessionSeq } from "@deepseek-ai/dsh-session";
+import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
 
 import { Index } from "../src/core/db.js";
 import { clearRecoveryPending, markRecoveryPending } from "../src/core/generation.js";
 import { indexDb, memoryWorkspace } from "../src/core/paths.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
 
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 
 const plugin = await import("../src/plugin/index.js");
+
+async function surfaceInjections(session: Session) {
+  const events = await session.readEvents();
+  return session.surface.nodes.filter((seq) => {
+    const event = events[seq];
+    return event?.type === "user/message" && event.data.source.kind === "memcurio";
+  });
+}
 
 const tempRoots = createTempRoots();
 
@@ -46,9 +54,7 @@ describe("guide, injection and native tools", () => {
 test("registers the read-path guide as a system prompt section, path-free", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("guide-section"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "guide-section", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -80,9 +86,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("resolves the guide from the assembly session field (0.2.3 host shape)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("guide-session-field"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "guide-session-field", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -104,9 +108,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("omits the guide while the store has no summary (Codex parity)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("guide-empty"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "guide-empty", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -152,9 +154,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("omits the guide when native tools are disabled", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("guide-tools-off"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "guide-tools-off", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -198,9 +198,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("treats a summary blocked by the injection scan as absent", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("guide-blocked"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "guide-blocked", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -224,9 +222,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("memory_cite registers structured citation usage through the native tool", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("memory-cite"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "memory-cite", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -286,9 +282,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("memory_cite rejects an empty citation", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("memory-cite-empty"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "memory-cite-empty", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -317,9 +311,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("injects the summary on the window's first step through the scoped pre-step dispatch", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-dedupe"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-dedupe", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -371,9 +363,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("injects the summary once per context window, never per turn", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-window"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-window", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -411,21 +401,13 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     };
     const textOf = (message: { content: readonly { type: string; text?: string }[] }): string =>
       message.content.map((block) => (block.type === "text" ? (block.text ?? "") : "")).join("");
-    const surfaceInjections = (): number[] => {
-      const out: number[] = [];
-      for (const seq of session.surface.nodes) {
-        const event = session.eventAt(seq) as { type?: string; data?: { source?: { kind?: string } } } | undefined;
-        if (event?.type === "user/message" && event.data?.source?.kind === "memcurio") out.push(seq);
-      }
-      return out;
-    };
 
     // The context window opens: the summary is injected once.
     const first = await step(createUserMessage({ content: [{ type: "text", text: "hello" }], source: { kind: "user" } }));
     expect(first).toHaveLength(2);
     expect(textOf(first[1] as never)).toContain("<<<MEMORY_SUMMARY");
     expect(textOf(first[1] as never)).toContain("codex parity");
-    expect(surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(session)).toHaveLength(1);
 
     // Codex parity: steady-state turns inject nothing — not even for a new
     // user message; the model reaches the store through the memory tools.
@@ -438,13 +420,13 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
       source: { kind: "subagent-settled", form: "notice", summary: "child finished", senderSessionId: "agent-1" },
     } as never);
     expect(await step(settlement)).toHaveLength(1);
-    expect(surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(session)).toHaveLength(1);
 
     // A compaction that REPLACES the injected block opens a new context
     // window: the next step injects once more. A bare compaction/end whose
     // replacement leaves the block visible must NOT re-inject (see the A5
     // latch suite); the surface is the authoritative answer here.
-    const injectedSeq = surfaceInjections()[0] ?? 0;
+    const injectedSeq = (await surfaceInjections(session))[0] ?? 0;
     session.append([[
       "compaction/summary",
       {
@@ -465,7 +447,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     const third = await step(createUserMessage({ content: [{ type: "text", text: "window 2" }], source: { kind: "user" } }));
     expect(third).toHaveLength(2);
     expect(textOf(third[1] as never)).toContain("<<<MEMORY_SUMMARY");
-    expect(surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(session)).toHaveLength(1);
     // ...and it never injects twice in that window.
     expect(await step(createUserMessage({ content: [{ type: "text", text: "window 2 again" }], source: { kind: "user" } }))).toHaveLength(1);
 
@@ -477,9 +459,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("injects a summary that lands after the window opened (fresh store INIT)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-late-summary"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-late-summary", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -499,14 +479,6 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
         (session as unknown as { append(t: string, d: unknown, o: unknown): void })
           .append("user/message", injected, { surfaceOp: "append" });
       }
-    };
-    const surfaceInjections = (): number[] => {
-      const out: number[] = [];
-      for (const seq of session.surface.nodes) {
-        const event = session.eventAt(seq) as { type?: string; data?: { source?: { kind?: string } } } | undefined;
-        if (event?.type === "user/message" && event.data?.source?.kind === "memcurio") out.push(seq);
-      }
-      return out;
     };
     const step = async (text: string) => {
       const userMsg = createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } });
@@ -531,7 +503,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     // this same window and its prompt-side guide must not arrive alone.
     expect(await step("hello")).toHaveLength(1);
     expect(await guideOf()).toBe("");
-    expect(surfaceInjections()).toHaveLength(0);
+    expect(await surfaceInjections(session)).toHaveLength(0);
 
     // INIT lands mid-window: the very next step injects the summary, and the
     // system prompt carries the guide in that same step.
@@ -540,7 +512,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     expect(afterInit).toHaveLength(2);
     expect(textOf(afterInit[1] as never)).toContain("late summary");
     expect(await guideOf()).toContain("## memory");
-    expect(surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(session)).toHaveLength(1);
 
     // The non-empty snapshot latches the window: steady-state steps inject
     // nothing until a compaction shadows the block away.
@@ -548,7 +520,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
 
     // A compaction whose replacement removes the injected block opens a new
     // window: the summary is injected once more.
-    const injectedSeq = surfaceInjections()[0] ?? 0;
+    const injectedSeq = (await surfaceInjections(session))[0] ?? 0;
     session.append([[
       "compaction/summary",
       {
@@ -569,7 +541,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     const next = await step("window 2");
     expect(next).toHaveLength(2);
     expect(textOf(next[1] as never)).toContain("late summary");
-    expect(surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(session)).toHaveLength(1);
 
     detach();
     await pluginFiber.dispose();
@@ -579,9 +551,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("does not latch a failed static read", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("prestep-retry"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-retry", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -643,9 +613,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
         surfaceOp: "append",
       },
     ];
-    const session = ctx.sessions.prepare(SessionId("prestep-resume"), { meta: { cwd: workdir }, seed });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "prestep-resume", { meta: { cwd: workdir }, seed });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -675,9 +643,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
   test("bounds memory tool arguments (A6 clamps top-K; limits still reject)", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
-    const session = ctx.sessions.prepare(SessionId("tool-bounds"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "tool-bounds", { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -734,23 +700,10 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
 
 });
 describe("A5 injection window latch", () => {
-  interface SurfaceHarness {
-    root: string;
-    ctx: Awaited<ReturnType<typeof createTestHost>>["ctx"];
-    session: { surface: { nodes: readonly number[] }; eventAt(seq: number): unknown; append(...args: never[]): unknown; snapshotEvents(): readonly SessionEvent[] };
-    fibers: unknown[];
-    pluginFiber: { dispose(): Promise<void> };
-    step: (text: string) => Promise<string[]>;
-    surfaceInjections: () => number[];
-    dispose: () => Promise<void>;
-  }
-
-  async function surfaceSetup(id: string): Promise<SurfaceHarness> {
+  async function surfaceSetup(id: string) {
     const root = temporaryRoot();
     const host = await runtime();
-    const session = host.ctx.sessions.prepare(SessionId(id), { meta: { cwd: join(root, "workspace") } });
-    const detach = host.ctx.sessions.enter(session);
-    host.ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(host.ctx, id, { meta: { cwd: join(root, "workspace") } });
     const pluginFiber = await host.ctx.plugin(plugin, {
       root,
       scope: "global",
@@ -781,33 +734,25 @@ describe("A5 injection window latch", () => {
           .join(""),
       );
     };
-    const surfaceInjections = (): number[] => {
-      const out: number[] = [];
-      for (const seq of session.surface.nodes) {
-        const event = session.eventAt(seq) as { type?: string; data?: { source?: { kind?: string } } } | undefined;
-        if (event?.type === "user/message" && event.data?.source?.kind === "memcurio") out.push(seq);
-      }
-      return out;
-    };
     const dispose = async (): Promise<void> => {
       detach();
       await pluginFiber.dispose();
       await disposeFibers(host.fibers);
     };
-    return { root, ctx: host.ctx, session: session as never, fibers: host.fibers, pluginFiber, step, surfaceInjections, dispose };
+    return { root, ctx: host.ctx, session, step, dispose };
   }
 
   test("a compaction that leaves the block in place does NOT re-inject (no duplicate)", async () => {
     const h = await surfaceSetup("a5-not-covered");
     writeWorkspaceText(h.root, "memory_summary.md", "v1\n\n## Prefs\n\n- keep it short\n");
     expect(await h.step("hello")).toHaveLength(2);
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     // A compaction/end without a paired summary shadows nothing: the injected
     // block is still in the surface, so the latch must stay closed.
     h.session.append([["compaction/end", { compactionId: CompactionId("a5-bare"), turn: null }]] as never);
-    await h.ctx.sessions.flush(h.session as never);
+    await h.ctx.sessions.flush(h.session);
     expect(await h.step("after bare compaction")).toHaveLength(1);
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     await h.dispose();
   });
 
@@ -815,7 +760,7 @@ describe("A5 injection window latch", () => {
     const h = await surfaceSetup("a5-covered");
     writeWorkspaceText(h.root, "memory_summary.md", "v1\n\n## Prefs\n\n- keep it short\n");
     expect(await h.step("hello")).toHaveLength(2);
-    const injected = h.surfaceInjections();
+    const injected = await surfaceInjections(h.session);
     expect(injected).toHaveLength(1);
     const seq = injected[0] ?? 0;
     h.session.append([[
@@ -837,13 +782,13 @@ describe("A5 injection window latch", () => {
     (h.session as unknown as { append(t: string, d: unknown, o: unknown): void })
       .append("user/message", replacement, { surfaceOp: { op: "replace", startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] });
     h.session.append([["compaction/end", { compactionId: CompactionId("a5-real"), turn: null }]] as never);
-    await h.ctx.sessions.flush(h.session as never);
+    await h.ctx.sessions.flush(h.session);
     expect(await h.step("window 2")).toHaveLength(2);
     // Exactly one block in the new window (the old node was replaced).
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     // ...and it never injects twice in that window.
     expect(await h.step("window 2 again")).toHaveLength(1);
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     await h.dispose();
   });
 
@@ -852,12 +797,12 @@ describe("A5 injection window latch", () => {
     writeWorkspaceText(h.root, "memory_summary.md", "v1\n\n## Prefs\n\n- keep it short\n");
     expect(await h.step("hello")).toHaveLength(2);
     h.session.append([["compaction/end", { compactionId: CompactionId("a5-fail"), turn: null, error: "boom" }]] as never);
-    await h.ctx.sessions.flush(h.session as never);
+    await h.ctx.sessions.flush(h.session);
     expect(await h.step("after failed compaction")).toHaveLength(1);
     h.session.append([["compaction/prune", { shadowedRange: { start: 1, end: 1 }, shadowedSeqs: [1], shadowedTokenCount: 5 }]] as never);
-    await h.ctx.sessions.flush(h.session as never);
+    await h.ctx.sessions.flush(h.session);
     expect(await h.step("after prune")).toHaveLength(1);
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     await h.dispose();
   });
 
@@ -909,12 +854,12 @@ describe("A5 injection window latch", () => {
       stage: "prepared",
     });
     expect(await h.step("pending")).toHaveLength(1);
-    expect(h.surfaceInjections()).toHaveLength(0);
+    expect(await surfaceInjections(h.session)).toHaveLength(0);
     clearRecoveryPending(h.root);
     const injected = await h.step("recovered");
     expect(injected).toHaveLength(2);
     expect(injected[1]).toContain("recovered fact");
-    expect(h.surfaceInjections()).toHaveLength(1);
+    expect(await surfaceInjections(h.session)).toHaveLength(1);
     // ...and the real injection latches normally after that.
     expect(await h.step("steady")).toHaveLength(1);
     await h.dispose();

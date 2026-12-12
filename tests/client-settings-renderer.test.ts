@@ -17,22 +17,18 @@
  * and on a missing workspace hook binding.
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { Context } from "@deepseek-ai/cordis";
-import { standardHookPropName } from "@deepseek-ai/dsh-client-ui-slots";
+import { createClientLoader } from "./support/client-loader.js";
 
 import { FakeSettingsPort } from "./support/settings-port.js";
 import { installDom, loadReact } from "./support/dom.js";
-
-const repoRoot = join(import.meta.dir, "..");
 
 /* ------------------------------------------------------------------ DOM --- */
 
 const testDom = installDom();
 const win = testDom.window;
-const { React, act } = await loadReact();
+const { act } = await loadReact();
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -43,43 +39,7 @@ afterAll(() => {
 
 /* --------------------------------------------------------------- loader --- */
 
-const seeds: Record<string, unknown> = {
-  react: React,
-  "react/jsx-runtime": await import("react/jsx-runtime"),
-  "react-dom": await import("react-dom"),
-  "react-dom/client": await import("react-dom/client"),
-  "@deepseek-ai/cordis": await import("@deepseek-ai/cordis"),
-  "@deepseek-ai/dsh-client-ui-slots": await import("@deepseek-ai/dsh-client-ui-slots"),
-};
-
-interface LoadedBundle {
-  id: string;
-  exports: Record<string, unknown>;
-}
-
-/** Execute one loader artifact; factories resolve only the frozen seed table. */
-function loadBundle(code: string): LoadedBundle[] {
-  const loaded: LoadedBundle[] = [];
-  (win as unknown as Record<string, unknown>).__ModuleLoader__ = {
-    load(spec: { id: string; factory: (require: (specifier: string) => unknown) => unknown }) {
-      const exports = spec.factory((specifier: string) => {
-        const seed = seeds[specifier];
-        if (seed === undefined) throw new Error(`require("${specifier}") missed the module table`);
-        return seed;
-      });
-      loaded.push({ id: spec.id, exports: exports as Record<string, unknown> });
-    },
-  };
-  new Function("window", code)(win);
-  return loaded;
-}
-
-function bundle(id: string, relativePath: string): LoadedBundle {
-  const loaded = loadBundle(readFileSync(join(repoRoot, relativePath), "utf8"));
-  const found = loaded.find((entry) => entry.id === id);
-  if (found === undefined) throw new Error(`bundle ${id} did not register`);
-  return found;
-}
+const { bundle, standardHookPropName } = await createClientLoader(win);
 
 /* ------------------------------------------- shipped registration capture --- */
 
@@ -160,7 +120,7 @@ async function mountThroughRenderer(
     subscribeModules: () => () => undefined,
   });
   const renderer = bundle("@deepseek-ai/dsh-client-ui-renderer", "node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js");
-  const rendererExports = renderer.exports as { inject: string[]; apply: (ctx: Context) => void };
+  const rendererExports = renderer.exports;
   const rendererFiber = ctx.plugin({ name: renderer.id, inject: rendererExports.inject, apply: rendererExports.apply });
   await rendererFiber;
   const slots = (ctx as unknown as { slots: {

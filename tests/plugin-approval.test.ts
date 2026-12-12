@@ -18,14 +18,13 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Message } from "@deepseek-ai/cordis";
 import { CompactionId } from "@deepseek-ai/dsh-compaction";
 import { ToolCallId } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
 import ApprovalService from "@deepseek-ai/dsh-user-approval";
 
 import { Index } from "../src/core/db.js";
 import { indexDb } from "../src/core/paths.js";
 import { listSecurityEvents, verifySecurityLedger } from "../src/core/security-ledger.js";
 
-import { createTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, executeOne } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 
 const plugin = await import("../src/plugin/index.js");
@@ -64,11 +63,9 @@ async function setup(
   if (options.mountApproval !== false) {
     fibers.push(await host.ctx.plugin(ApprovalService, { policy: options.policy ?? "ask" }));
   }
-  const session = host.ctx.sessions.prepare(SessionId(id), {
+  const { session, detach } = await createLiveSession(host.ctx, id, {
     meta: { cwd: join(root, "workspace"), ...(options.headerMeta ?? {}) } as never,
   });
-  const detach = host.ctx.sessions.enter(session);
-  host.ctx.sessions.announce(session);
   const pluginFiber = await host.ctx.plugin(plugin, {
     root,
     scope: "global",
@@ -388,12 +385,9 @@ describe("A10 approval integration", () => {
     const host = await createTestHost();
     const fibers: Fiber[] = [...host.fibers];
     fibers.push(await host.ctx.plugin(ApprovalService, { policy: "ask" }));
-    const sessions = ["concurrent-a", "concurrent-b"].map((id) => {
-      const session = host.ctx.sessions.prepare(SessionId(id), { meta: { cwd: join(root, "workspace") } });
-      const detach = host.ctx.sessions.enter(session);
-      host.ctx.sessions.announce(session);
-      return { session, detach };
-    });
+    const sessions = await Promise.all(["concurrent-a", "concurrent-b"].map((id) =>
+      createLiveSession(host.ctx, id, { meta: { cwd: join(root, "workspace") } }),
+    ));
     const pluginFiber = await host.ctx.plugin(plugin, {
       root,
       scope: "global",

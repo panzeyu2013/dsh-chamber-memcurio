@@ -7,6 +7,7 @@ import type { AgentTurnMessage, LlmChannel } from "../api.js";
 export { workspaceStoreRoot } from "./scope.js";
 import type { MemoryUsagePlan } from "../core/search.js";
 import { HostBridge } from "./bridge.js";
+import { MEMCURIO_MESSAGE_KIND } from "./session-history.js";
 import type { Config, WriteApprovalMode } from "./settings.js";
 declare module "@deepseek-ai/dsh-llm" {
     /** DSH is a merge-extensible source vocabulary with no shared catch-all
@@ -20,7 +21,7 @@ declare module "@deepseek-ai/dsh-llm" {
     }
 }
 /** Durable source kind stamped on every message this plugin injects. */
-export declare const MEMCURIO_MESSAGE_KIND: "memcurio";
+export { MEMCURIO_MESSAGE_KIND };
 export declare const name = "memcurio";
 /** One browser route table per process: the web server rejects a duplicate
  *  prefix, so exactly one plugin instance may mount the transport at a time.

@@ -15,9 +15,8 @@ import { Context } from "@deepseek-ai/cordis";
 import type { Volatile } from "@deepseek-ai/cordis";
 import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
 import { ToolCallId, createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
 
-import { createTestHost, disposeTestHost, executeOne } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost, executeOne } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 import type { TestHost } from "./support/host.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
@@ -224,9 +223,7 @@ describe("resolved settings behaviour", () => {
     const root = temporaryRoot();
     const workdir = join(root, "workspace");
     const { ctx, fibers } = await harness();
-    const session = ctx.sessions.prepare(SessionId("settings-prestep"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "settings-prestep", { meta: { cwd: workdir } });
     const fiber = await ctx.plugin(plugin, { root, scope: "global", injectContext: true });
     await ctx.sessions.flush(session);
     // v1.9: only memory DATA is injected, so the store needs a summary.
@@ -378,9 +375,7 @@ describe("resolved settings behaviour", () => {
     } finally {
       seedIndex.close();
     }
-    const session = ctx.sessions.prepare(SessionId("settings-live"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "settings-live", { meta: { cwd: join(root, "workspace") } });
     const fiber = await ctx.plugin(plugin, { root, scope: "global", injectBudgetTokens: 900 });
     await ctx.sessions.flush(session);
 
@@ -432,9 +427,7 @@ describe("resolved settings behaviour", () => {
     } finally {
       seedIndex.close();
     }
-    const session = ctx.sessions.prepare(SessionId("settings-seed-tail"), { meta: { cwd: join(root, "workspace") } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { detach } = await createLiveSession(ctx, "settings-seed-tail", { meta: { cwd: join(root, "workspace") } });
     const fiber = await ctx.plugin(plugin, { root, scope: "global" });
     const attached = hostBridgeForRoot(root);
     if (!attached) throw new Error("host bridge missing for root");

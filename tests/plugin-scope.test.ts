@@ -11,7 +11,6 @@ import { existsSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, wri
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { SessionId } from "@deepseek-ai/dsh-session";
 
 import { Index } from "../src/core/db.js";
 import { indexDb } from "../src/core/paths.js";
@@ -20,7 +19,7 @@ import { readStoreOrigin, readSweptState, recordStoreOrigin, sessionLeaseActive,
 import { bootGcEnabled, dirtyStoreRoots, dshHome, liveSessions, memcurioBaseRoot, selectSweepRoots, storeRootsUnder, sweepBatch, workspaceStoreRoot } from "../src/plugin/scope.js";
 
 import { waitFor } from "./support/async.js";
-import { createTestHost, disposeTestHost } from "./support/host.js";
+import { createLiveSession, createTestHost, disposeTestHost } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 
 const plugin = await import("../src/plugin/index.js");
@@ -263,9 +262,7 @@ describe("lifecycle wiring", () => {
         provider: "test",
         model: "test",
       });
-      const session = ctx.sessions.prepare(SessionId("restore-me"), { meta: { cwd: workdir } });
-      const detach = ctx.sessions.enter(session);
-      ctx.sessions.announce(session);
+      const { session, detach } = await createLiveSession(ctx, "restore-me", { meta: { cwd: workdir } });
       await ctx.sessions.flush(session);
 
       expect(existsSync(join(store, "index.sqlite"))).toBe(true);
@@ -305,9 +302,7 @@ test("an adopted session writes a cross-process lease", async () => {
       provider: "test",
       model: "test",
     });
-    const session = ctx.sessions.prepare(SessionId("lease-me"), { meta: { cwd: workdir } });
-    const detach = ctx.sessions.enter(session);
-    ctx.sessions.announce(session);
+    const { session, detach } = await createLiveSession(ctx, "lease-me", { meta: { cwd: workdir } });
     await ctx.sessions.flush(session);
     expect(sessionLeaseActive(workspaceStoreRoot(root, workdir, "workspace"))).toBe(true);
     detach();

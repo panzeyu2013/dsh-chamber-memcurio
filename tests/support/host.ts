@@ -1,30 +1,16 @@
-/**
- * Canonical test host composition.
- *
- * Production profiles compose the tool registry together with a tool executor
- * (`dsh-base` mounts `dsh-tool-executor-native` unconditionally). Since
- * 0.2.2-alpha.2 the registry owns no execution at all: `ctx.tools.execute`
- * delegates a whole batch to the selected executor, and prompt assembly asks
- * that executor for the model-facing tool schemas. A test host that omits the
- * executor therefore fails both `systemPrompt.assemble()` and
- * `ctx.tools.execute()` with `ToolExecutorUnavailableError`.
- *
- * Tests that assemble a prompt or execute a tool must compose the same pair as
- * production; tests that only exercise config, sessions or channels can keep a
- * narrower host. This module is test-only and never imported by shipped code.
- *
- * @module
- */
 import { Context } from "@deepseek-ai/cordis";
 import type { Fiber } from "@deepseek-ai/cordis";
 import type { ToolCallId } from "@deepseek-ai/dsh-llm";
 import LlmRuntime from "@deepseek-ai/dsh-llm";
-import SessionStore from "@deepseek-ai/dsh-session";
+import { SessionId, type SessionHeaderMeta } from "@deepseek-ai/dsh-session";
+import type { SessionDataCreateOptions } from "@deepseek-ai/dsh-session-data";
+import PersistedSessionData from "@deepseek-ai/dsh-session-data-persisted";
+import SessionStore from "@deepseek-ai/dsh-session-store";
 import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import type { ToolExecutionResult } from "@deepseek-ai/dsh-tools";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
-import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
+import * as NativeToolRegistry from "@deepseek-ai/dsh-tool-registry-native";
 
 /** The data services every memcurio test composition needs. */
 export interface TestHost {
@@ -32,29 +18,34 @@ export interface TestHost {
   readonly fibers: Fiber[];
 }
 
-export interface TestHostOptions {
-  /**
-   * Mount the native tool executor (default true). Required by any test that
-   * calls `systemPrompt.assemble()` or `ctx.tools.execute()`; pass false only
-   * for a test that intentionally composes a narrower host.
-   */
-  executor?: boolean;
-}
-
-/** Compose the data services the plugin injects, plus the executor by default. */
-export async function createTestHost(options: TestHostOptions = {}): Promise<TestHost> {
+export async function createTestHost(): Promise<TestHost> {
   const ctx = new Context();
   const fibers: Fiber[] = [
+    await ctx.plugin(PersistedSessionData),
     await ctx.plugin(SessionStore),
     await ctx.plugin(SessionProjection),
     await ctx.plugin(SystemPrompt),
     await ctx.plugin(ToolRuntime),
     await ctx.plugin(LlmRuntime),
+    await ctx.plugin(NativeToolRegistry),
   ];
-  if (options.executor !== false) {
-    fibers.push(await ctx.plugin(NativeToolExecutor));
-  }
   return { ctx, fibers };
+}
+
+type SessionOptions = { meta: SessionHeaderMeta } & Pick<SessionDataCreateOptions, "seed">;
+
+export async function prepareSession(ctx: Context, id: string, { meta, seed }: SessionOptions) {
+  const data = await ctx.sessionData.create(SessionId(id), meta, { seed });
+  const session = ctx.sessions.prepare(data, { mode: "create" });
+  await data.flush();
+  return session;
+}
+
+export async function createLiveSession(ctx: Context, id: string, options: SessionOptions) {
+  const session = await prepareSession(ctx, id, options);
+  const detach = ctx.sessions.enter(session);
+  ctx.sessions.announce(session);
+  return { session, detach };
 }
 
 /** Dispose a host in reverse mount order, exactly like the plugin fibers. */

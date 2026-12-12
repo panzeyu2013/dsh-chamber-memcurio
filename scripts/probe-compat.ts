@@ -15,16 +15,12 @@
  *   bun scripts/probe-compat.ts --version 0.2.2-rc.3
  *   bun scripts/probe-compat.ts --all --clean
  *   bun scripts/probe-compat.ts --version 0.2.2-rc.3 --work /tmp/probe --port 32191
- *   bun scripts/probe-compat.ts --version 0.2.2-rc.3 --cache .dsh-tmp/warm-bun-cache
- *
- * A warm --cache can hand back the tarball it packed under the same name@version
- * in an earlier run, so rebuilding this package and re-probing the same host
- * needs a fresh cache directory; CI starts cold and is unaffected.
+ *   bun scripts/probe-compat.ts --version 0.2.2-rc.3 --cache .dsh-tmp/npm-cache
  *
  * --work must live under .dsh-tmp or the OS temporary directory: the probe
  * deletes and recreates it, so an unbounded path could erase unrelated files.
  *
- * Requirements: bun (pack + CLI install), node >= 24.9 (boot), pnpm (the
+ * Requirements: bun (pack), npm (host dependencies), node 24.22.3 or compatible (boot), pnpm (the
  * profile installer and `dsh plugin add`), curl.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -46,7 +42,7 @@ interface Options {
   port: number;
   clean: boolean;
   all: boolean;
-  /** Optional warm bun cache for local runs; CI leaves it empty (project cache). */
+  /** Optional shared npm cache for the host packages. */
   cache: string;
   /** True when --port was passed, so a busy port is an error instead of a scan. */
   portExplicit: boolean;
@@ -231,6 +227,7 @@ async function freePort(start: number, explicit: boolean): Promise<number> {
 async function probeVersion(options: Options): Promise<void> {
   const bun = process.execPath;
   const node = which("node");
+  const npm = which("npm");
   if (Bun.which("pnpm") === null) {
     throw new Error("required executable not found on PATH: pnpm (the plugin gate forwards to it)");
   }
@@ -248,15 +245,11 @@ async function probeVersion(options: Options): Promise<void> {
   const env: Record<string, string | undefined> = {
     ...process.env,
     DSH_HOME: home,
-    // Only the pnpm store is redirected. XDG_CACHE_HOME is deliberately left
-    // alone: overriding it gives bun a cold install cache and re-downloads the
-    // whole host tree on every probe. Bun's cache stays project-local unless
-    // --cache supplies a warm directory; --all runs sequentially, so a shared
-    // cache is safe there while concurrent probes would contend on its lock.
     XDG_DATA_HOME: xdgData,
     XDG_STATE_HOME: xdgState,
     npm_config_store_dir: pnpmStore,
-    ...(options.cache === "" ? {} : { BUN_INSTALL_CACHE_DIR: options.cache }),
+    pnpm_config_store_dir: pnpmStore,
+    ...(options.cache === "" ? {} : { npm_config_cache: options.cache }),
     CI: "1",
   };
 
@@ -268,7 +261,13 @@ async function probeVersion(options: Options): Promise<void> {
   await Bun.write(join(cliDir, "package.json"), `${JSON.stringify({ name: "memcurio-compat-probe", private: true }, null, 2)}\n`);
 
   step("install the host CLI");
-  run(bun, ["add", `@deepseek-ai/dsh@${options.version}`], { cwd: cliDir, env, stream: true });
+  const installHost = (cwd: string, ...packages: string[]): void => {
+    const specs = packages.map((pkg) => `@deepseek-ai/${pkg}@${options.version}`);
+    install(npm, ["install", "--save-exact", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", ...specs], {
+      cwd, env, stream: true,
+    });
+  };
+  installHost(cliDir, "dsh");
   const dshBin = join(cliDir, "node_modules", ".bin", "dsh");
 
   step("create the isolated profile");
@@ -312,51 +311,34 @@ async function probeVersion(options: Options): Promise<void> {
     "profile bundles did not adopt @memcurio/dsh-plugin",
   );
 
-  // Install the host bundles only after the gate. Against an empty skeleton the
-  // gate is instant and deterministic; against a fully installed web profile it
-  // ran for minutes without output (observed with 0.2.2-alpha.2), so the probe
-  // deliberately gates first. The final profile state is identical either way
-  // because the installer resolves the profile's package.json, which the gate
-  // updates.
-  //
-  // The gate is the installer under test and runs through `dsh plugin add`
-  // (pnpm). Bulk host materialization uses bun: pnpm's hoisted import copies
-  // hundreds of files and intermittently fails with EAGAIN on overlay
-  // filesystems, while bun's flat tree is both fast and node-resolvable. This
-  // does not weaken the boot/route claim: the plugin is still installed and
-  // validated by the real pnpm gate above.
-  // A warm bun cache can hand back an older tarball for the same name@version,
-  // which would make every assertion below describe an artifact this run never
-  // packed. Pin the installed copy to the tree on disk.
-  step("verify the installed artifact matches the packed tree");
-  const installedSettings = join(profileDir, "node_modules", "@memcurio", "dsh-plugin", "dist", "plugin", "settings.js");
-  assert(existsSync(installedSettings), `installed package has no settings module at ${installedSettings}`);
-  const payloadDigest = (path: string): string =>
-    createHash("sha256").update(readFileSync(path)).digest("hex");
-  assert(
-    payloadDigest(installedSettings) === payloadDigest(join(repoRoot, "dist", "plugin", "settings.js")),
-    "installed plugin does not match the packed tree (stale bun cache: pass a fresh --cache directory)",
-  );
-
   step("install the host bundles");
-  install(
-    bun,
-    [
-      "add",
-      `@deepseek-ai/dsh-base@${options.version}`,
-      `@deepseek-ai/dsh-web-app@${options.version}`,
-      "--ignore-scripts",
-    ],
-    { cwd: profileDir, env, stream: true },
-  );
+  // npm can otherwise choose a newer optional peer outside this host line.
+  const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
+    peerDependencies: Record<string, string>;
+  };
+  const peers = Object.keys(manifest.peerDependencies).filter((pkg) => pkg.startsWith("@deepseek-ai/dsh-"));
+  installHost(profileDir, "dsh-base", "dsh-web-app", ...peers.map((pkg) => pkg.slice("@deepseek-ai/".length)));
+  for (const peer of peers) {
+    const { version } = JSON.parse(readFileSync(join(profileDir, "node_modules", peer, "package.json"), "utf8"));
+    assert(version === options.version, `expected ${peer}@${options.version}, got ${version}`);
+  }
+
+  // Materializing the host can replace the tarball with a stale cached copy.
+  step("verify the installed artifact matches the packed tree");
+  const installed = join(profileDir, "node_modules", "@memcurio", "dsh-plugin");
+  const payloadDigest = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+  for (const file of ["dist/plugin/index.js", "dist/plugin/session-history.js", "dist/plugin/settings.js", "dist/api.js", "lib/client.js"]) {
+    assert(
+      payloadDigest(join(installed, file)) === payloadDigest(join(repoRoot, file)),
+      `installed ${file} does not match the packed tree`,
+    );
+  }
 
   step("compose the profile");
   const composed = run(node, [dshBin, "--profile", "probe", "--dump-config"], { cwd: cliDir, env });
   assert(composed.includes("id: memcurio"), "composed tree has no memcurio row");
   assert(composed.includes("@memcurio/dsh-plugin"), "composed tree lost the package name");
-  if (options.version.startsWith("0.2.2")) {
-    assert(composed.includes("id: tool-executor-native"), "0.2.2 host composition has no native tool executor");
-  }
+  assert(/id: tool-(executor|registry)-native\b/.test(composed), "host composition has no native tool registry or executor");
 
   // The routes below prove the product boots; they cannot see the settings
   // pre-write gate, which is where the cross-field route rule lives. Drive it

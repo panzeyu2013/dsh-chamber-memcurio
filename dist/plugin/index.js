@@ -21,6 +21,7 @@ import { indexDb, memoryWorkspace } from "../core/paths.js";
 import { clearSessionLease, pruneSessionLeases, readStoreOrigin, sessionLeaseActive, touchSessionLease } from "../core/store-meta.js";
 import { clampSearchTopK, MAX_USAGE_BLOCKS_PER_CALL, registerMemoryUsage, resolveCitationUsage, resolveMemoryUsage, } from "../core/search.js";
 import { HostBridge } from "./bridge.js";
+import { captureHistory, hasVisibleInjection, MEMCURIO_MESSAGE_KIND } from "./session-history.js";
 import { assertRoutePair, configField, guardConfigResolution, installMemcurioSettings, pinnedRoute, settingsView } from "./settings.js";
 import { searchBackendMode, subagentExtractionMode, writeApprovalMode } from "./settings.js";
 import { installUiTransport } from "./ui-transport.js";
@@ -28,7 +29,7 @@ import { NO_CWD_WORKSPACE, createWorkspaceGate } from "./workspace-policy.js";
 import { WorkspaceGateMeta } from "./workspace-gate-meta.js";
 import { buildWorkspaceInventory } from "./workspace-inventory.js";
 /** Durable source kind stamped on every message this plugin injects. */
-export const MEMCURIO_MESSAGE_KIND = "memcurio";
+export { MEMCURIO_MESSAGE_KIND };
 export const name = "memcurio";
 /** Bridge registry keyed by the memcurio base root: plugin apply() receives
  *  a Cordis plugin context that is not identity-equal to the outer context,
@@ -286,22 +287,6 @@ function messageFromEvent(event) {
 function isConversationMessage(message) {
     return message.source.kind === "user" || message.role === "assistant";
 }
-/** A memcurio recall snapshot already present in the durable log. Seeded
- *  sessions (resume/fork, process restart) replay it, so the window must count
- *  as injected — otherwise the first pre-step appends a second copy. */
-function isMemcurioInjectionMessage(message) {
-    // Structural reads: a synthetic message (test double, future host shape) may
-    // omit the source; that is never one of our injections.
-    const source = message.source;
-    if (source === undefined)
-        return false;
-    if (source.kind === MEMCURIO_MESSAGE_KIND)
-        return true;
-    // Durable logs written before 0.1.7 carry the retired shared kind; a resumed
-    // session replays them, and without this arm the window would re-inject.
-    const legacy = source;
-    return legacy.kind === "plugin" && legacy.plugin === "@memcurio/dsh-plugin";
-}
 /** A11: is this session a subagent child? Feature-detects the durable
  *  classification the host publishes (0.2.x SessionHeader): origin "subagent"
  *  or delegationDepth > 0. A bare `parentSession` link is deliberately NOT
@@ -317,72 +302,6 @@ export function isSubagentSession(session) {
     if (header.origin === "subagent")
         return true;
     return typeof header.delegationDepth === "number" && header.delegationDepth > 0;
-}
-/** Seqs of this plugin's injected summary messages that are still on the
- *  model-visible surface. A surface replacement (compaction) removes the
- *  shadowed nodes, so this list is the authoritative "is the block still in
- *  the window?" answer (A5: re-open only when shadowing removed the block).
- *  Returns undefined when the Session does not expose the surface API (a
- *  structural test double), letting callers fall back to the seed-event fold. */
-function surfaceInjectionSeqs(session) {
-    const holder = session;
-    const nodes = holder.surface?.nodes;
-    if (nodes === undefined || typeof holder.eventAt !== "function")
-        return undefined;
-    const seqs = [];
-    for (const seq of nodes) {
-        const event = holder.eventAt(seq);
-        const message = event === undefined ? undefined : messageFromEvent(event);
-        if (message !== undefined && isMemcurioInjectionMessage(message))
-            seqs.push(Number(seq));
-    }
-    return seqs;
-}
-/** A5: decide the per-window injection latch. The model-visible surface is
- *  authoritative when available; a structural session double folds the seed
- *  events instead, clearing the latch only when a SUCCESSFUL compaction
- *  shadows the exact injected seq (A5: failed compaction and prune never
- *  clear it). */
-function injectionLatchOf(session, seedEvents) {
-    const surfaceSeqs = surfaceInjectionSeqs(session);
-    if (surfaceSeqs !== undefined)
-        return surfaceSeqs.length > 0;
-    const holder = session;
-    const events = seedEvents ?? (typeof holder.snapshotEvents === "function" ? holder.snapshotEvents() : []);
-    let injectedSeq;
-    let pendingShadowed;
-    for (const event of events) {
-        const message = messageFromEvent(event);
-        if (message !== undefined) {
-            if (isMemcurioInjectionMessage(message))
-                injectedSeq = Number(event.seq);
-        }
-        else if (event.type === "compaction/summary") {
-            pendingShadowed = event.data.shadowedSeqs;
-        }
-        else if (event.type === "compaction/end" && event.data.error === undefined) {
-            if (injectedSeq !== undefined && pendingShadowed?.includes(injectedSeq) === true) {
-                injectedSeq = undefined;
-            }
-            pendingShadowed = undefined;
-        }
-    }
-    return injectedSeq !== undefined;
-}
-/** A5: the latch after one SUCCESSFUL compaction. The surface already reflects
- *  a landed replacement, so an empty answer re-opens the window; if the block
- *  is still visible the window stays closed UNLESS the summary's shadow set
- *  covers it (the replacement can settle after the end event, and a stale
- *  surface must not lose memory for the rest of the window). A session
- *  without the surface API folds its event log instead. */
-function injectionLatchAfterCompaction(session, shadowedSeqs) {
-    const seqs = surfaceInjectionSeqs(session);
-    if (seqs === undefined)
-        return injectionLatchOf(session);
-    if (seqs.length === 0)
-        return false;
-    const shadowed = new Set(shadowedSeqs ?? []);
-    return !seqs.some((seq) => shadowed.has(seq));
 }
 /** A5 negative-latch fingerprint: file size plus a content hash of
  *  memory_summary.md. "absent" is its own fingerprint (an empty store), so an
@@ -2049,7 +1968,6 @@ export function apply(ctx, config = {}) {
             warn(error);
         }
     };
-    const lastSeqOf = (events) => events.length === 0 ? 0 : Number(events[events.length - 1]?.seq ?? 0);
     /** Replay a session snapshot into a freshly adopted adapter. The epoch check
      *  makes a disable (or a newer enable) stop a replay that is already queued:
      *  no evidence from a closed gate may be persisted. */
@@ -2120,13 +2038,13 @@ export function apply(ctx, config = {}) {
         // A5: recompute the window latch from the replayed surface. A successful
         // compaction in the seed only re-opens the window when its replacement
         // shadowed the block; a seed that still carries it injects nothing.
-        runtime.staticInjected = injectionLatchOf(session, seedEvents);
+        runtime.staticInjected = hasVisibleInjection(session, seedEvents);
     };
     /** Turn memory on for a runtime. First adoption creates the store and (for a
      *  workspace that has never been disabled) replays the session snapshot.
      *  Re-enable resumes the paused adapter and deliberately does NOT replay: the
      *  off-period conversation must not be back-filled. */
-    const startRuntime = (runtime, seedEvents, replay) => {
+    const startRuntime = (runtime, replay) => {
         // A disabled retire may have disposed the adapter and installed a
         // retirement promise while a settings enable is still in flight. Never
         // resurrect that runtime.
@@ -2134,11 +2052,9 @@ export function apply(ctx, config = {}) {
             return;
         runtime.enabled = true;
         disabledSessionIds.delete(runtime.session.id);
-        // A5: derive the latch from the model-visible surface (a re-enable keeps
-        // this window's already-injected block; a first adoption recomputes it
-        // after the queued replay completes). A bare "a compaction happened"
-        // signal is no longer enough to re-inject.
-        runtime.staticInjected = replay ? false : injectionLatchOf(runtime.session, seedEvents);
+        const history = captureHistory(runtime.session);
+        const previousRoute = lastKnownRoute;
+        runtime.staticInjected = false;
         runtime.emptySummaryFingerprint = undefined;
         runtime.writeApproval = {};
         runtime.gateAbort = new AbortController();
@@ -2150,30 +2066,38 @@ export function apply(ctx, config = {}) {
             // are not pinned); the adapter has no long-lived SQLite handle.
             restoreAdoptedStore(runtime);
         }
-        runtime.enabledFromSeq = replay ? 0 : lastSeqOf(seedEvents) + 1;
+        runtime.enabledFromSeq = replay ? 0 : history.nextSeq;
         bridge.registerSession({
             sessionId: runtime.session.id,
             workdir: runtime.workdir,
             root: runtime.root,
             policyKeys: runtime.policyKeys,
         });
-        bootstrapRoot(runtime);
-        if (!runtime.sessionCreated) {
-            void enqueue(runtime, async () => {
-                if (!runtime.enabled || runtime.gateEpoch !== epoch)
-                    return;
+        void enqueue(runtime, async () => {
+            if (!runtime.enabled || runtime.gateEpoch !== epoch)
+                return;
+            const seedEvents = await history.read();
+            if (!runtime.enabled || runtime.gateEpoch !== epoch)
+                return;
+            runtime.route ??= latestRoute(seedEvents);
+            if (runtime.route && lastKnownRoute === previousRoute)
+                lastKnownRoute = runtime.route;
+            bootstrapRoot(runtime);
+            if ((runtime.route ?? fixedRoute() ?? lastKnownRoute) && !routeAnnounced) {
+                routeAnnounced = true;
+                sweepDormantStores("route");
+            }
+            if (!runtime.sessionCreated) {
                 await runtime.adapter.sessionCreated(runtime.session.id, runtime.workdir, "dsh");
                 if (!runtime.enabled || runtime.gateEpoch !== epoch)
                     return;
                 runtime.sessionCreated = true;
-                if (replay)
-                    await replaySeedEvents(runtime, seedEvents, epoch);
-            }, warn);
-        }
-        if (runtime.route && !routeAnnounced) {
-            routeAnnounced = true;
-            sweepDormantStores("route");
-        }
+            }
+            if (replay)
+                await replaySeedEvents(runtime, seedEvents, epoch);
+            else
+                runtime.staticInjected = hasVisibleInjection(runtime.session, seedEvents);
+        }, warn);
         agentReconcile?.();
     };
     /** Turn memory off without disposing the adapter: in-session evidence from
@@ -2218,7 +2142,7 @@ export function apply(ctx, config = {}) {
         if (want === runtime.enabled)
             return;
         if (want) {
-            startRuntime(runtime, runtime.session.snapshotEvents(), false);
+            startRuntime(runtime, false);
         }
         else {
             disableRuntime(runtime);
@@ -2277,16 +2201,6 @@ export function apply(ctx, config = {}) {
             syncRuntimeGate(existing);
             return existing;
         }
-        // DSH 0.1.2-rc.1 dropped the Session.events getter for snapshotEvents():
-        // the log is read once at adoption (any constructor seed), and everything
-        // appended later arrives over the live session/event path. The FULL
-        // snapshot is deliberate: constructor seeds — including the store's
-        // session/end-seed marker and, on fork-resume, the inherited prefix — are
-        // never re-published on the live path, so replaying from firstLiveSeq or
-        // ownEvents() would silently drop pre-restart evidence only this replay
-        // ever sees. (firstLiveSeq is an in-process cut; ownEvents is the durable
-        // fork cut; a restarted fork child needs its inherited prefix replayed.)
-        const seedEvents = session.snapshotEvents();
         // header.cwd is optional in DSH. Falling back to process.cwd() would tie
         // the store key to wherever the harness process happens to run — silently sharing
         // memory across workspaces whenever two sessions share that cwd. Instead,
@@ -2323,12 +2237,6 @@ export function apply(ctx, config = {}) {
         // suppresses replay (fence.unreadable below); it is not evidence that the
         // user disabled every workspace.
         const enabled = workspaceEnabled(policyKeys) && !storeMismatch;
-        // A pinned route is read LIVE at every consumption point (fixedRoute);
-        // the seed only picks the session's initial fallback route.
-        const seededRoute = fixedRoute() ?? latestRoute(seedEvents) ?? lastKnownRoute;
-        if (seededRoute) {
-            lastKnownRoute = seededRoute;
-        }
         let runtime;
         const adapter = new MemcurioAdapter({
             root,
@@ -2374,7 +2282,7 @@ export function apply(ctx, config = {}) {
             enabled: false,
             storeMismatch,
             sessionCreated: false,
-            enabledFromSeq: lastSeqOf(seedEvents) + 1,
+            enabledFromSeq: 0,
             gateAbort: new AbortController(),
             gateEpoch: 0,
             queue: Promise.resolve(),
@@ -2383,14 +2291,13 @@ export function apply(ctx, config = {}) {
             isSubagent: isSubagentSession(session),
             usageTurn: { blocks: new Set(), refs: new Set() },
             writeApproval: {},
-            route: seededRoute,
             pendingCompactions: new Map(),
             abort: new AbortController(),
             retireAttempts: 0,
         };
         sessions.set(session.id, runtime);
         if (enabled) {
-            startRuntime(runtime, seedEvents, !fence.unreadable && !everDisabled && !everDefaultOff);
+            startRuntime(runtime, !fence.unreadable && !everDisabled && !everDefaultOff);
         }
         else {
             adapter.pause();
@@ -2656,13 +2563,18 @@ export function apply(ctx, config = {}) {
                 // reflects the replacement, so it is the authoritative answer: if the
                 // block is still there, re-injecting would duplicate it. A failed
                 // compaction (the error arm) and a model-free prune never clear it.
-                runtime.staticInjected = injectionLatchAfterCompaction(session, runtime.pendingCompactions.get(event.data.compactionId)?.shadowedSeqs);
+                const history = captureHistory(session);
+                const epoch = runtime.gateEpoch;
                 // A10: a new context window starts a new once-per-window approval
                 // cadence; the previous window's grant/denial never carries over.
                 runtime.writeApproval = {};
                 void enqueue(runtime, async () => {
-                    if (!runtime.enabled)
+                    if (!runtime.enabled || runtime.gateEpoch !== epoch)
                         return;
+                    const events = await history.read();
+                    if (!runtime.enabled || runtime.gateEpoch !== epoch)
+                        return;
+                    runtime.staticInjected = hasVisibleInjection(session, events, runtime.pendingCompactions.get(event.data.compactionId)?.shadowedSeqs);
                     await settleCompaction(runtime, session.id, event.data.compactionId, !extractionSkipped(runtime));
                 }, warn);
             }
@@ -2810,15 +2722,14 @@ export function apply(ctx, config = {}) {
         const runtime = ensureSession(payload.agent.session);
         if (!runtime.enabled || runtime.retirement)
             return decision;
-        const agentRoute = payload.agent.options?.provider && payload.agent.options.model
-            ? { provider: payload.agent.options.provider, model: payload.agent.options.model }
-            : undefined;
-        // AgentOptions hold the creation-time default (`dsh-agent-default-model`
-        // supplies e.g. `deepseek-official` in the web profile), while the route
-        // this session actually uses arrives as a `model/selection` or
-        // `request/header` event. Only seed when nothing better was observed:
-        // overwriting here made the worker call a provider the session never
-        // used (and left no adapter registered for it).
+        const epoch = runtime.gateEpoch;
+        await awaitRuntime(runtime);
+        if (!runtime.enabled || runtime.retirement || runtime.gateEpoch !== epoch || payload.signal.aborted)
+            return decision;
+        const agentRoute = routePair(payload.modelSelection?.provider, payload.modelSelection?.model)
+            ?? routePair(payload.agent.options?.provider, payload.agent.options?.model);
+        // A selection or applied request observed in this session takes
+        // precedence over the defaults supplied at agent creation.
         if (agentRoute && fixedRoute() === undefined) {
             if (runtime.route === undefined) {
                 runtime.route = agentRoute;
@@ -2827,7 +2738,6 @@ export function apply(ctx, config = {}) {
             }
             sweepDormantStores("pre-step route");
         }
-        await awaitRuntime(runtime);
         // Codex parity: memory is a CONTEXT-WINDOW snapshot, not a per-turn
         // recall step. The summary is injected once when a window opens (a
         // session's first step), again on the first step after a fresh store's
@@ -2867,6 +2777,8 @@ export function apply(ctx, config = {}) {
         // window open lets guide and data arrive on the same step; a non-empty
         // snapshot latches it as before, so steady-state steps never re-inject
         // and only a compaction opens the next window.
+        if (runtime.gateEpoch !== epoch || runtime.retirement || payload.signal.aborted)
+            return decision;
         if (!staticPiece || !runtime.enabled) {
             // A5: remember the empty fingerprint ONLY after a successful empty
             // read; a failed build (the catch above) leaves it undefined so the
