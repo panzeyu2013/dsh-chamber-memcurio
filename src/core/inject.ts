@@ -68,9 +68,8 @@ export function renderMemoryContext(root: string, budgetTokens?: number): string
   // instead of throwing out of the injection path, which would silently starve
   // every step of memory. A missing file still reads as "" and a directory
   // still throws (caught by the pre-step's degradation path).
-  const summaryRead = readLenientText(root, "memory_summary.md");
-  const summary = summaryRead.text;
-  if (!summary.trim()) {
+  const summary = readLenientText(root, "memory_summary.md").text.trim();
+  if (!summary) {
     return "";
   }
   // Compact framing: the how-to-read rules live in the system prompt, so the
@@ -96,13 +95,9 @@ export function renderMemoryContext(root: string, budgetTokens?: number): string
   if (bodyBudget < 1) {
     return "";
   }
-  // Fit FIRST, then scan/redact the fitted window (P2-4). Only this window ever
-  // reaches the model, so a hand-edited ~1 MiB summary no longer pays a
-  // whole-document injection scan + secret redaction on every pre-step (and on
-  // every memory_context call); the middle truncation still keeps head AND tail.
-  // A promptware line in the omitted middle is not injected, so it cannot block
-  // — the scan covers exactly the text the model receives.
-  const fitted = truncateMiddle(summary.trim(), bodyBudget);
+  // Cutting through a credential can defeat its pattern. Redact the bounded
+  // input first, then scan only the text that can reach the model.
+  const fitted = truncateMiddle(redactSecrets(summary).text.trim(), bodyBudget);
   if (!fitted) {
     return "";
   }
@@ -112,7 +107,7 @@ export function renderMemoryContext(root: string, budgetTokens?: number): string
     body = truncateMiddle("(memcurio memory summary blocked by injection scan)", bodyBudget);
     auditNote(root, "warn.promptware", "memory_summary.md blocked from injection");
   } else {
-    body = redactSecrets(fitted).text.trim();
+    body = fitted;
   }
   if (!body) {
     return "";

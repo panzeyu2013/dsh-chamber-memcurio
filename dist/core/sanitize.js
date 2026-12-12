@@ -5,35 +5,41 @@
  *  never revive it without a rebuild. The search index compares this constant
  *  with its meta; a bump forces exactly that rebuild. */
 export const SANITIZER_RULES_VERSION = 1;
+// The leading lookbehind is expensive at every offset of a large summary.
+// A failed search for the same body without that boundary rules out a match.
+// Only the original, boundary-checked expression can produce redaction spans.
+function afterBoundary(candidate) {
+    return { candidate, pattern: new RegExp(`(?<![A-Za-z0-9])${candidate.source}`, `g${candidate.flags}`) };
+}
 const SECRET_PATTERNS = [
     // key=value / key: value with optional spaces inside the key name ("API Key")
     // and around the separator. Known tradeoff: a legit "pk=..." (public key)
     // entry is redacted too — over-redaction is preferred over leaking secrets.
-    /(?<![A-Za-z0-9])(?:sk|pk|api[\s_-]*key|apikey|secret|token|password|passwd|bearer)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{12,}["']?/giu,
+    afterBoundary(/(?:sk|pk|api[\s_-]*key|apikey|secret|token|password|passwd|bearer)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{12,}["']?/iu),
     /sk-[\p{L}\p{N}_-]{16,}/giu,
     /(?:sk|rk)_(?:live|test)_[\p{L}\p{N}]{16,}/gu,
     /AKIA[0-9A-Z]{16}\b/g,
     /gh[pousr]_[A-Za-z0-9]{20,}\b/g,
     /github_pat_[A-Za-z0-9_]{20,}\b/g,
     /AIza[0-9A-Za-z_-]{30,}\b/g,
-    /(?<![A-Za-z0-9])(?:Bearer|bearer|BEARER)\s+["']?[\p{L}\p{N}._-]{20,}["']?/gu,
-    /(?<![A-Za-z0-9])-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----/g,
+    afterBoundary(/(?:Bearer|bearer|BEARER)\s+["']?[\p{L}\p{N}._-]{20,}["']?/u),
+    afterBoundary(/-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----/),
     // name<whitespace>value
-    /(?<![A-Za-z0-9])(?:api[\s_-]*key|apikey|secret|token|password|passwd|bearer)\s+["']?[\p{L}\p{N}_\-./]{16,}["']?/giu,
+    afterBoundary(/(?:api[\s_-]*key|apikey|secret|token|password|passwd|bearer)\s+["']?[\p{L}\p{N}_\-./]{16,}["']?/iu),
     // Short secrets (8-11 chars) under strong-signal key names; >=12 is covered
     // by the first pattern.
-    /(?<![A-Za-z0-9])(?:password|passwd|secret)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{8,11}["']?(?![A-Za-z0-9])/giu,
+    afterBoundary(/(?:password|passwd|secret)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{8,11}["']?(?![A-Za-z0-9])/iu),
     // Chinese key names (密码/密钥/令牌/凭据). normalizeText has already folded
     // fullwidth separators to ASCII before this runs. The lookbehind only
     // excludes ASCII word chars, so compound forms like "数据库密码:…" or
     // "用户令牌=…" (the most common real-world shapes) still match; false
     // positives on prose ("密码：请设置强密码") are kept out by the trailing
     // lookahead and the >=12-char requirement on the whitespace form.
-    /(?<![A-Za-z0-9])(?:密码|密钥|令牌|凭据)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{8,}["']?(?![A-Za-z0-9\p{L}])/gu,
-    /(?<![A-Za-z0-9])(?:密码|密钥|令牌|凭据)\s+["']?[\p{L}\p{N}_\-./]{12,}["']?(?![A-Za-z0-9\p{L}])/gu,
+    afterBoundary(/(?:密码|密钥|令牌|凭据)[-_. ]*[=:]\s*["']?[\p{L}\p{N}_\-./]{8,}["']?(?![A-Za-z0-9\p{L}])/u),
+    afterBoundary(/(?:密码|密钥|令牌|凭据)\s+["']?[\p{L}\p{N}_\-./]{12,}["']?(?![A-Za-z0-9\p{L}])/u),
     // Bare JWT without a "Bearer" prefix ("eyJ" is base64 of the "{" header).
     /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-];
+].map((rule) => rule instanceof RegExp ? { pattern: rule, candidate: undefined } : rule);
 // Standalone high-entropy tokens: >=24 chars with at least one uppercase, one
 // lowercase and one digit (base64/url-safe secrets with no key name). A token
 // must additionally score >=4.5 bits/char of Shannon entropy, which excludes
@@ -179,6 +185,9 @@ function normalizeWithMap(input) {
         const nextEnds = [];
         const pattern = step.pattern;
         pattern.lastIndex = 0;
+        if (!pattern.test(text))
+            continue;
+        pattern.lastIndex = 0;
         let cursor = 0;
         for (;;) {
             const match = pattern.exec(text);
@@ -230,8 +239,7 @@ export function redactSecrets(text) {
     // keyword+value span even when an earlier pattern would have replaced only
     // its value. Over-redaction is the accepted failure mode; the raw text
     // outside the matched spans is never touched.
-    const mapped = normalizeWithMap(text);
-    const normalized = mapped.text;
+    const normalized = normalizeText(text);
     // Detection strips controls for look-through; the output must strip them too
     // (a zero-width/bidi run left in a note or DB row spoofs how it renders),
     // while every VISIBLE character stays byte-identical.
@@ -242,7 +250,9 @@ export function redactSecrets(text) {
             hits.push({ start, end, replacement: privateKey ? "[REDACTED PRIVATE KEY]" : "[REDACTED]" });
         }
     };
-    for (const pattern of SECRET_PATTERNS) {
+    for (const { pattern, candidate } of SECRET_PATTERNS) {
+        if (candidate && !candidate.test(normalized))
+            continue;
         pattern.lastIndex = 0;
         for (;;) {
             const match = pattern.exec(normalized);
@@ -275,13 +285,14 @@ export function redactSecrets(text) {
     }
     // Translate normalized offsets back to raw offsets, merge overlaps (a later
     // pattern may match inside an earlier one), then splice the raw text.
-    const ranges = hits
-        .map((hit) => ({
-        start: mapped.starts[hit.start] ?? 0,
-        end: mapped.ends[hit.end - 1] ?? text.length,
-        replacement: hit.replacement,
-    }))
-        .sort((a, b) => a.start - b.start || a.end - b.end);
+    if (normalized !== text) {
+        const mapped = normalizeWithMap(text);
+        for (const hit of hits) {
+            hit.start = mapped.starts[hit.start] ?? 0;
+            hit.end = mapped.ends[hit.end - 1] ?? text.length;
+        }
+    }
+    const ranges = hits.sort((a, b) => a.start - b.start || a.end - b.end);
     const merged = [];
     for (const range of ranges) {
         const last = merged[merged.length - 1];

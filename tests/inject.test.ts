@@ -173,13 +173,7 @@ describe("A6 lenient summary reads", () => {
   });
 });
 
-/** P2-4: the summary is fitted to the inject budget BEFORE the injection scan
- *  and the secret redactor run. Only the fitted window ever reaches the model,
- *  so scanning/redacting the whole (up to ~1 MiB) summary was pure pre-step
- *  cost — the scan must cover exactly the text the model receives. */
-describe("P2-4: the injection window is fitted before the scan", () => {
-  // ~850 KiB: below the 1 MiB strict read limit, so the OLD code paid a full
-  // sanitize + redact on every call; far above one 300-token window.
+describe("P2-4: the injection window is fitted before the promptware scan", () => {
   const filler = "safe filler line\n".repeat(50_000);
 
   test("promptware in the omitted middle cannot reach the model, so it cannot block the block", () => {
@@ -206,13 +200,29 @@ describe("P2-4: the injection window is fitted before the scan", () => {
     expect(ctx).not.toContain("HEAD-marker");
   });
 
-  test("an ~850KiB summary is served at fitted-window cost, not whole-document redact cost", () => {
+  test("a credential crossing both token cuts leaves no fragments", () => {
+    const secret = "sk-" + "X".repeat(3000) + "tailSensitivePart";
+    writeWorkspaceText(dir, "memory_summary.md", `HEAD-marker\n${secret}\nTAIL-marker`);
+    const ctx = renderMemoryContext(dir, 100);
+    expect(ctx).toContain("HEAD-marker");
+    expect(ctx).toContain("TAIL-marker");
+    expect(ctx).toContain("[REDACTED]");
+    expect(ctx).not.toContain("tailSensitivePart");
+    expect(estimateTokens(ctx)).toBeLessThanOrEqual(100);
+  });
+
+  test("a truncated key prefix cannot escape detection at the head cut", () => {
+    const summary = `HEAD-marker\n${"k".repeat(72)} sk-ZZsensitivePrefixExample\n${"m".repeat(5000)}\nTAIL-marker`;
+    writeWorkspaceText(dir, "memory_summary.md", summary);
+    for (let budget = 90; budget <= 108; budget++) {
+      const ctx = renderMemoryContext(dir, budget);
+      expect(ctx).not.toContain("sk-ZZ");
+      expect(estimateTokens(ctx)).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  test("an ~850KiB summary stays within the pre-step latency budget", () => {
     writeWorkspaceText(dir, "memory_summary.md", `HEAD-marker\n${filler}\nTAIL-marker\n`);
-    // Order-of-magnitude guard, not a benchmark: best-of-three filters scheduler
-    // noise. The old whole-summary sanitize+redact path measured 250-350 ms here;
-    // the fitted window measures ~30-45 ms (mostly the budget-fit scan itself),
-    // so the 200 ms bound leaves ~5x headroom while a regression that scans the
-    // whole summary again lands far above it.
     let best = Number.POSITIVE_INFINITY;
     let ctx = "";
     for (let i = 0; i < 3; i += 1) {

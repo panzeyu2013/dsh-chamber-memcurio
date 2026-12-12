@@ -124,14 +124,14 @@ export function truncateMiddle(text: string, budgetTokens: number): string {
   if (budgetTokens <= 0) {
     return "";
   }
-  if (estimateTokens(text) <= budgetTokens) {
+  const total = estimateTokens(text);
+  if (total <= budgetTokens) {
     return text;
   }
   // Codex parity (utils/string truncate.rs): reserve room for the marker
   // first, then split the remaining budget in half with the head taking the
   // floor — `split_budget`/`split_string` keep both halves on character
   // boundaries and the marker names the removed token count.
-  const total = estimateTokens(text);
   const markerWorst = `…${total} tokens truncated…`;
   const available = budgetTokens - estimateTokens(markerWorst);
   if (available < 2) {
@@ -149,19 +149,18 @@ export function truncateMiddle(text: string, budgetTokens: number): string {
  *  fromEnd is set), iterating code points so a surrogate pair is never split
  *  and the per-character cost stays exact for mixed CJK/ASCII text. */
 function takeTokens(text: string, budgetTokens: number, fromEnd: boolean): string {
-  const chars = [...text];
-  const order = fromEnd ? chars.reverse() : chars;
-  const picked: string[] = [];
   let used = 0;
-  for (const ch of order) {
-    const cost = CJK.test(ch) ? 1 : 0.25;
-    if (used + cost > budgetTokens) {
-      break;
-    }
-    picked.push(ch);
+  let boundary = fromEnd ? text.length : 0;
+  while (fromEnd ? boundary > 0 : boundary < text.length) {
+    const pairStart = fromEnd ? boundary - 2 : boundary;
+    const width = (text.codePointAt(pairStart) ?? 0) > 0xffff ? 2 : 1;
+    const start = fromEnd ? boundary - width : boundary;
+    const cost = CJK.test(text.slice(start, start + width)) ? 1 : 0.25;
+    if (used + cost > budgetTokens) break;
     used += cost;
+    boundary += fromEnd ? -width : width;
   }
-  return (fromEnd ? picked.reverse() : picked).join("");
+  return fromEnd ? text.slice(boundary) : text.slice(0, boundary);
 }
 
 

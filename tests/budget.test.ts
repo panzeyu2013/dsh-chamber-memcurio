@@ -62,6 +62,16 @@ describe("truncateMiddle", () => {
     expect(rendered).not.toContain("m".repeat(200));
   });
 
+  test("both cuts preserve supplementary CJK and emoji code points", () => {
+    const body = "🍊𠀀a".repeat(300);
+    for (const budget of [10, 17, 41, 52]) {
+      const result = truncateMiddle(body, budget);
+      expect(result).toContain("tokens truncated");
+      expect(result).toBe(Buffer.from(result).toString());
+      expect(estimateTokens(result)).toBeLessThanOrEqual(budget);
+    }
+  });
+
   test("truncateMiddle returns empty for a zero or negative budget", () => {
     expect(truncateMiddle("abc", 0)).toBe("");
     expect(truncateMiddle("abc", -1)).toBe("");

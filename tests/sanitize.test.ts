@@ -3,6 +3,17 @@ import { describe, expect, test } from "bun:test";
 import { normalizeText, redactSecrets, sanitizeForInjection, scanInjection } from "../src/core/sanitize.js";
 
 describe("redactSecrets", () => {
+  test("an embedded name does not hide later bounded matches across repeated scans", () => {
+    const embedded = "notpassword=abcdefgh";
+    const text = `${embedded} password=abcdefgh 密码：abcdefgh API KEY: 123456789012 password=abcdefgh`;
+    for (let pass = 0; pass < 2; pass++) {
+      expect(redactSecrets(embedded)).toEqual({ text: embedded, redacted: false });
+      expect(redactSecrets(text)).toEqual({
+        text: `${embedded} [REDACTED] [REDACTED] [REDACTED] [REDACTED]`, redacted: true,
+      });
+    }
+  });
+
   test("redacts sk- keys", () => {
     const r = redactSecrets("使用 key sk-abc1234567890XYZ 连接");
     expect(r.redacted).toBe(true);
