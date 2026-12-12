@@ -73,19 +73,23 @@ export async function list(root: string): Promise<QueueState> {
   }
 }
 
+export function consolidationFromIndex(index: Index): ConsolidationState {
+  const attempts = Number.parseInt(index.metaGet("consolidation_auto_attempts") ?? "0", 10);
+  return {
+    last: index.metaGet("consolidation_auto_last"),
+    failed: index.metaGet("consolidation_auto_failed"),
+    attempts: Number.isFinite(attempts) && attempts > 0 ? attempts : 0,
+    nextRetryAt: index.metaGet("consolidation_auto_retry_at"),
+    lastErrorKind: index.metaGet("consolidation_auto_kind"),
+    paused: index.metaGet("consolidation_auto_exhausted") === "1",
+  };
+}
+
 /** Automatic-consolidation state (meta keys written by the engine). */
 export async function consolidation(root: string): Promise<ConsolidationState> {
   const index = await Index.create(indexDb(root));
   try {
-    const attempts = Number.parseInt(index.metaGet("consolidation_auto_attempts") ?? "0", 10);
-    return {
-      last: index.metaGet("consolidation_auto_last"),
-      failed: index.metaGet("consolidation_auto_failed"),
-      attempts: Number.isFinite(attempts) && attempts > 0 ? attempts : 0,
-      nextRetryAt: index.metaGet("consolidation_auto_retry_at"),
-      lastErrorKind: index.metaGet("consolidation_auto_kind"),
-      paused: index.metaGet("consolidation_auto_exhausted") === "1",
-    };
+    return consolidationFromIndex(index);
   } finally {
     index.close();
   }

@@ -314,7 +314,9 @@ describe("A6 top-K and lenient scan", () => {
 
   test("the same boilerplate line in 200 files is ONE hit with a locator list", async () => {
     for (let i = 0; i < 200; i += 1) {
-      writeWorkspaceText(dir, `skills/boiler${String(i)}/SKILL.md`, "- shared-boilerplate line every skill repeats\n");
+      const skill = join(dir, "memory", "skills", `boiler${i}`);
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, "SKILL.md"), "- shared-boilerplate line every skill repeats\n");
     }
     writeWorkspaceText(dir, "MEMORY.md", "# Task Group: distinct\n\n- shared-boilerplate unique fact\n");
     const { hits } = await searchMemory(dir, "shared-boilerplate", 10);

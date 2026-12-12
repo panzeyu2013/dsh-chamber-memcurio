@@ -136,7 +136,7 @@ CREATE INDEX IF NOT EXISTS idx_prune_ledger_deleted ON prune_ledger(deleted_at D
  *  exists, so the pre-v12 image in state/snap is a true pre-migration database.
  *  Every statement is IF NOT EXISTS, so a v12 store that lost an object
  *  (manual drop, downgrade/upgrade) self-heals on the next open. */
-const V12 = `
+const V12_BASE = `
 CREATE TABLE IF NOT EXISTS memory_blocks(
   block_id TEXT PRIMARY KEY,
   task_group TEXT NOT NULL,
@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS memory_block_sources(
 CREATE INDEX IF NOT EXISTS idx_memory_block_sources_artifact ON memory_block_sources(artifact_filename);
 CREATE INDEX IF NOT EXISTS idx_memory_blocks_live ON memory_blocks(deleted_at, stale);
 CREATE INDEX IF NOT EXISTS idx_ad_hoc_notes_revoked ON ad_hoc_notes(revoked_at);
+`;
+
+const V12_WITH_FTS = V12_BASE + `
 -- Memory FTS index (B5 fills it; B3 only creates it): rel/line/blocked are
 -- metadata columns (UNINDEXED), text holds the line, grams holds the CJK
 -- bigram tokens so two-character queries can match. unicode61 is the only
@@ -325,8 +328,12 @@ interface Stage1Row {
   status: string;
 }
 
+function stageStatus(status: string): Stage1OutputRow["status"] {
+  return status === "deleted" || status === "selected" ? status : "pending";
+}
+
 function rowToStage1(r: Stage1Row): Stage1OutputRow {
-  const status = r.status === "deleted" || r.status === "selected" ? r.status : "pending";
+  const status = stageStatus(r.status);
   return {
     rolloutKey: r.rollout_key,
     rawMemory: r.raw_memory,
@@ -421,10 +428,12 @@ function rowToBlock(r: MemoryBlockSqlRow): MemoryBlockRow {
   };
 }
 
+function extractionStatus(status: string): ExtractionJobStatus {
+  return status === "processing" || status === "blocked" || status === "completed" || status === "dead" ? status : "pending";
+}
+
 function rowToExtractionJob(r: ExtractionJobSqlRow): ExtractionJobRow {
-  const status: ExtractionJobStatus = r.status === "processing" || r.status === "blocked" || r.status === "completed" || r.status === "dead"
-    ? r.status
-    : "pending";
+  const status = extractionStatus(r.status);
   return {
     jobId: r.job_id,
     idempotencyKey: r.idempotency_key,
@@ -1341,14 +1350,19 @@ export class Index {
     if (names.length === 0) {
       return { ftsRows: 0, blockSources: 0 };
     }
+    // An existing FTS table must be purged even if this runtime cannot
+    // access it. Let that error roll back the purge instead of leaving data.
+    const hasFtsTable = this.memoryFtsDefinition() !== undefined;
     let ftsRows = 0;
     let blockSources = 0;
     const chunkSize = 400;
     for (let start = 0; start < names.length; start += chunkSize) {
       const chunk = names.slice(start, start + chunkSize);
-      const rels = chunk.map((name) => `rollout_summaries/${name}`);
-      this.driver.run(`DELETE FROM memory_fts WHERE rel IN (${rels.map(() => "?").join(",")})`, rels);
-      ftsRows += this.driver.get<{ c: number }>("SELECT changes() AS c")?.c ?? 0;
+      if (hasFtsTable) {
+        const rels = chunk.map((name) => `rollout_summaries/${name}`);
+        this.driver.run(`DELETE FROM memory_fts WHERE rel IN (${rels.map(() => "?").join(",")})`, rels);
+        ftsRows += this.driver.get<{ c: number }>("SELECT changes() AS c")?.c ?? 0;
+      }
       this.driver.run(
         `DELETE FROM memory_block_sources WHERE artifact_filename IN (${chunk.map(() => "?").join(",")})`,
         chunk,
@@ -1966,6 +1980,27 @@ export class Index {
     );
   }
 
+  statusCounts() {
+    const stage1 = { pending: 0, selected: 0, deleted: 0 };
+    const extraction = { pending: 0, processing: 0, blocked: 0, dead: 0 };
+    const notes = { total: 0, pending: 0 };
+    type Count = { status: string; n: number };
+    for (const row of this.driver.all<Count>("SELECT status, count(*) AS n FROM stage1_outputs GROUP BY status")) {
+      stage1[stageStatus(row.status)] += row.n;
+    }
+    for (const row of this.driver.all<Count>("SELECT status, count(*) AS n FROM extraction_jobs GROUP BY status")) {
+      const status = extractionStatus(row.status);
+      if (status !== "completed") extraction[status] += row.n;
+    }
+    for (const row of this.driver.all<{ applied: number; revoked_at: string | null; n: number }>(
+      "SELECT applied, min(revoked_at) AS revoked_at, count(*) AS n FROM ad_hoc_notes GROUP BY applied, revoked_at IS NULL",
+    )) {
+      notes.total += row.n;
+      if (isPendingNote({ applied: row.applied === 1, revokedAt: row.revoked_at })) notes.pending += row.n;
+    }
+    return { stage1, extraction, notes, auditCount: this.auditCount() };
+  }
+
   auditCount(): number {
     const row = this.driver.get<{ c: number }>("SELECT count(*) AS c FROM audit");
     return row?.c ?? 0;
@@ -2315,11 +2350,19 @@ export const migrationTestSeam: {
   beforeV12RepairProbe?: (driver: DbDriver, context: { lockHeld: boolean }) => void;
 } = {};
 
+function supportsFts5(driver: DbDriver): boolean {
+  return driver.get<{ name: string }>("SELECT name FROM pragma_module_list WHERE name = 'fts5'")?.name === "fts5";
+}
+
+function ensureV12Schema(driver: DbDriver): void {
+  driver.exec(supportsFts5(driver) ? V12_WITH_FTS : V12_BASE);
+}
+
 function missingV12Objects(driver: DbDriver): string[] {
   const existing = new Set(
     driver.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type IN ('table','view')").map((row) => row.name),
   );
-  return V12_OBJECT_NAMES.filter((name) => !existing.has(name));
+  return V12_OBJECT_NAMES.filter((name) => !existing.has(name) && (name !== "memory_fts" || supportsFts5(driver)));
 }
 
 function clearDerivedV12Meta(driver: DbDriver): void {
@@ -2556,7 +2599,7 @@ function migrateSchema(driver: DbDriver, current: number, lockHeld: boolean): vo
       if (missingV12Objects(driver).length > 0) {
         clearDerivedV12Meta(driver);
       }
-      driver.exec(V12);
+      ensureV12Schema(driver);
       driver.run("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12')");
       driver.exec("COMMIT");
     } catch (err) {
@@ -2592,7 +2635,7 @@ function migrateSchema(driver: DbDriver, current: number, lockHeld: boolean): vo
         repaired = missingV12Objects(driver);
         if (repaired.length > 0) {
           clearDerivedV12Meta(driver);
-          driver.exec(V12);
+          ensureV12Schema(driver);
         }
         driver.exec("COMMIT");
       } catch (err) {
@@ -2611,7 +2654,7 @@ function migrateSchema(driver: DbDriver, current: number, lockHeld: boolean): vo
         recordMigrationAudit(driver, V12_REPAIR_AUDIT_ACTION, `recreated=${repaired.join(",")}, lock=${MIGRATION_LOCK_REL}`);
       }
     } else {
-      driver.exec(V12);
+      ensureV12Schema(driver);
     }
   }
 }

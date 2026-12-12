@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { addAdHocNote } from "../dist/core/adhoc.js";
 import { Index } from "../dist/core/db.js";
 import { ensureLayout } from "../dist/core/paths.js";
+import { searchMemory } from "../dist/core/search.js";
 import { openDb, openDbSync } from "../dist/core/sqlite.js";
 import { planStoreGc } from "../dist/core/store-gc.js";
 import { recordStoreOrigin } from "../dist/core/store-meta.js";
@@ -194,6 +195,8 @@ async function main() {
       asyncDriver.close();
     }
 
+    ensureLayout(dir);
+    writeWorkspaceText(dir, "MEMORY.md", "- smokeprobe lexical and full-text retrieval\n");
     const index = await Index.create(join(dir, "index.sqlite"));
     try {
       const rolloutKey = "dsh|node-sqlite-smoke";
@@ -210,6 +213,23 @@ async function main() {
       if (index.auditRecent(1)[0]?.action !== "smoke.node") throw new Error("audit row did not round-trip");
     } finally {
       index.close();
+    }
+    const result = await searchMemory(dir, "smokeprobe", 10, { backend: "fts5" });
+    if (!result.hits.some((hit) => hit.content.includes("smokeprobe"))) throw new Error("search returned no smokeprobe");
+    const reopened = await Index.create(join(dir, "index.sqlite"));
+    try {
+      const fts5 = reopened.rawAll("SELECT name FROM pragma_module_list WHERE name = 'fts5'").length > 0;
+      const fallback = reopened.rawAll("SELECT 1 FROM audit WHERE action = 'search.backend_fallback'").length > 0;
+      if ((reopened.memoryFtsDefinition() !== undefined) !== fts5 || fallback === fts5) {
+        throw new Error(`search backend mismatch (fts5=${fts5}, fallback=${fallback})`);
+      }
+      if (reopened.rawAll("SELECT 1 FROM audit WHERE action = 'migration.v12_repair'").length) {
+        throw new Error("a healthy database was repaired on reopen");
+      }
+      reopened.withTransaction(() => reopened.purgeArtifactDerivedState(["smokeprobe.md"]));
+      console.log(`search smoke ok (${fts5 ? "fts5" : "lexical fallback"})`);
+    } finally {
+      reopened.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

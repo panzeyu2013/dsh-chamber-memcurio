@@ -2,11 +2,9 @@
 
 import {
   addAdHocNote,
-  adHocNotesUsage,
   listNotesExtended,
   revokeNote as revokeNoteCore,
   type AdHocNote,
-  type AdHocNotesUsage,
   type AddAdHocNoteOptions,
   type NoteRevokeResult,
   type RevokeNoteOptions,
@@ -15,12 +13,9 @@ import { withWorkspaceWriteLease } from "./core/consolidate.js";
 import { Index } from "./core/db.js";
 import {
   auditRecoveryDegrade,
-  inspectConflictBundles,
-  isRecoveryPending,
-  readRecoveryPending,
   resolveConflictBundle,
 } from "./core/generation.js";
-import type { ConflictBundleInfo, ConflictResolution, ConflictResolveResult, RecoveryPendingState } from "./core/generation.js";
+import type { ConflictResolution, ConflictResolveResult } from "./core/generation.js";
 import {
   listSecurityEvents,
   recordSecurityEvent,
@@ -47,10 +42,13 @@ import { registerMemoryUsage, resolveCitationUsage, searchMemory, usageRefsOfPla
 import type { MemoryHit } from "./core/search.js";
 import {
   isPendingNote,
+  inspectStoreAccess,
   probeStoreAccess,
-  status as memoryServiceStatus,
+  degradedStatus,
+  statusFromIndex,
 } from "./services/memory.js";
-import type { CapacityStatus, StoreAccess } from "./services/memory.js";
+import type { StatusResult, StoreAccess } from "./services/memory.js";
+import type { ConsolidationState } from "./services/queue.js";
 
 /**
  * Crash-recovery surface.
@@ -523,15 +521,8 @@ export { isPendingNote };
 export { probeStoreAccess };
 export type { StoreAccess };
 
-/** Shape shared by the healthy and the degraded status answer: every field a
- *  consumer may touch is always present, so a store problem degrades VALUES
- *  instead of changing the schema (R2-P5). */
-interface IntegrationStatusResult {
-  root: string;
-  stage1: { pending: number; selected: number; deleted: number };
-  notes: { total: number; pending: number; deferred: number };
-  notesQuota: AdHocNotesUsage;
-  extraction: { pending: number; processing: number; blocked: number; dead: number };
+interface IntegrationStatusResult extends Omit<StatusResult, "degraded" | "consolidation" | "capacity"> {
+  capacity?: StatusResult["capacity"];
   consolidation: {
     last: string | null;
     failed: string | null;
@@ -543,182 +534,44 @@ interface IntegrationStatusResult {
     deferredNotes: number;
     repairHint?: string;
   };
-  recovery: {
-    pending: RecoveryPendingState | { stage: "unknown" } | null;
-    degraded: boolean;
-    generation: { id?: string; seq: number };
-    conflicts: ConflictBundleInfo[];
-  };
-  capacity?: CapacityStatus;
-  auditCount: number;
-  /** R2-P5: read/write access of the store this status was measured from. */
-  store: StoreAccess;
-  /** G4: hash-chained security ledger summary (count / last / chainOk). */
   securityLedger: SecurityLedgerSummary;
 }
 
-/** Degraded answer: the SQLite half reports zeroes, the filesystem-measured
- *  half (notes quota, capacity) and the ledger summary stay real. */
-function emptyIntegrationStatus(
-  root: string,
-  store: StoreAccess,
-  notesQuota: AdHocNotesUsage,
-  securityLedger: SecurityLedgerSummary,
-  capacity: CapacityStatus | undefined,
+function modelStatus(
+  { degraded: _degraded, consolidation, ...shared }: StatusResult,
+  automatic?: ConsolidationState,
 ): IntegrationStatusResult {
+  const { blocked, deferredNotes, repairHint } = consolidation;
   return {
-    root,
-    stage1: { pending: 0, selected: 0, deleted: 0 },
-    notes: { total: 0, pending: 0, deferred: 0 },
-    notesQuota,
-    extraction: { pending: 0, processing: 0, blocked: 0, dead: 0 },
+    ...shared,
     consolidation: {
-      last: null,
-      failed: null,
-      attempts: 0,
-      retryAt: null,
-      lastErrorKind: null,
-      paused: false,
-      blocked: false,
-      deferredNotes: 0,
+      last: automatic?.last ?? null,
+      failed: automatic?.failed ?? null,
+      attempts: automatic?.attempts ?? 0,
+      retryAt: automatic?.nextRetryAt ?? null,
+      lastErrorKind: automatic?.lastErrorKind ?? null,
+      paused: automatic?.paused ?? false,
+      blocked,
+      deferredNotes,
+      ...(repairHint === undefined ? {} : { repairHint }),
     },
-    // The recovery state lives on the filesystem, so it stays measurable even
-    // when the database cannot be opened; a read face of this store is degraded
-    // for that reason too, never "not degraded because the DB failed".
-    recovery: {
-      pending: isRecoveryPending(root) ? (readRecoveryPending(root) ?? { stage: "unknown" as const }) : null,
-      degraded: isReadFaceRecoveryPending(root),
-      generation: { seq: 0 },
-      conflicts: inspectConflictBundles(root),
-    },
-    ...(capacity === undefined ? {} : { capacity }),
-    auditCount: 0,
-    store,
-    securityLedger,
+    securityLedger: securityLedgerSummary(shared.root),
   };
 }
 
 export async function integrationStatus(root: string): Promise<IntegrationStatusResult> {
-  // A12/A13 + R2-3: capacity and the deferred note count must be visible on
-  // the model-facing status tool, not only inside the workbench service the
-  // API never called. Read them from the SAME service the workbench uses so
-  // the two hosts cannot disagree; a store whose handbook cannot be measured
-  // (no workspace yet) degrades to the counts-only shape instead of failing
-  // the tool.
-  const serviceFace = await memoryServiceStatus(root).catch(() => undefined);
-  const deferredNotes = serviceFace?.notes.deferred ?? 0;
-  const notesQuota = serviceFace?.notesQuota ?? adHocNotesUsage(root);
-  const securityLedger = securityLedgerSummary(root);
-  const store = serviceFace?.store ?? probeStoreAccess(root);
-  // R2-P5: an unwritable/structurally broken store used to throw out of every
-  // read surface (the model's memory_status call included). Answer with an
-  // explicit marker instead; reads are read-only augmentation, not a reason to
-  // fail the step.
-  if (!store.readable || store.degraded) {
-    // R5: re-derive the reason through the SAME open path the read faces use,
-    // so status and search report one sanitized error class. The service probe
-    // builds its reason from raw fs errors, which embed the store path and this
-    // answer is copied into the model's tool result.
-    const opened = await openIndex(root);
-    if (!opened.ok) {
-      return emptyIntegrationStatus(root, { ...store, degraded: true, reason: opened.reason }, notesQuota, securityLedger, serviceFace?.capacity);
-    }
-    opened.index.close();
-    // The probe's own reason is built from a raw fs error (absolute path), and
-    // this time the open produced no sanitized driver class: report the
-    // structural category only instead of forwarding the path to the model.
-    return emptyIntegrationStatus(root, { ...store, reason: "store access is degraded" }, notesQuota, securityLedger, serviceFace?.capacity);
-  }
+  const access = inspectStoreAccess(root, (source, error) => `store ${source} is unavailable: ${storeFailureCategory(error)}`);
+  const unavailable = (reason: string) => modelStatus(degradedStatus(root, { ...access, degraded: true, reason }));
+  if (access.degraded || !access.readable) return unavailable(access.reason ?? "store access is degraded");
+  const opened = await openIndex(root);
+  if (!opened.ok) return unavailable(opened.reason);
   try {
-    return await withIndex(root, (index) => {
-      const stage1 = index.stageList();
-      const notes = index.noteList();
-      const jobs = index.extractionList();
-      const lastErrorKind = index.metaGet("consolidation_auto_kind") ?? null;
-      // A parked capacity/recovery attempt means automatic consolidation cannot
-      // converge; surface it next to the deferred counter (R1T-4/R2-3).
-      const blocked = serviceFace?.consolidation.blocked ?? (lastErrorKind === "capacity" || lastErrorKind === "recovery");
-      return {
-        root,
-        stage1: {
-          pending: stage1.filter((row) => row.status === "pending").length,
-          selected: stage1.filter((row) => row.status === "selected").length,
-          deleted: stage1.filter((row) => row.status === "deleted").length,
-        },
-        // A revoked note is never mergeable, so it is neither pending nor part
-        // of what the model sees as outstanding work (B7). One predicate is
-        // shared with the workbench service so the two counts cannot drift.
-        notes: {
-          total: notes.length,
-          pending: notes.filter(isPendingNote).length,
-          deferred: deferredNotes,
-        },
-        // R3-S2: the notes-directory hard quota is part of the model-facing
-        // status too, not only of the write path's refusal: a store close to
-        // the cap must be visible before a remember fails (core audits
-        // "adhoc.quota").
-        notesQuota,
-        extraction: {
-          pending: jobs.filter((job) => job.status === "pending").length,
-          processing: jobs.filter((job) => job.status === "processing").length,
-          blocked: jobs.filter((job) => job.status === "blocked").length,
-          dead: jobs.filter((job) => job.status === "dead").length,
-        },
-        consolidation: {
-          last: index.metaGet("consolidation_auto_last") ?? null,
-          failed: index.metaGet("consolidation_auto_failed") ?? null,
-          attempts: (() => {
-            const parsed = Number.parseInt(index.metaGet("consolidation_auto_attempts") ?? "0", 10);
-            return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-          })(),
-          retryAt: index.metaGet("consolidation_auto_retry_at") ?? null,
-          lastErrorKind,
-          paused: index.metaGet("consolidation_auto_exhausted") === "1",
-          blocked,
-          deferredNotes,
-          // R2-P2: when the automatic trigger is parked on an over-hard
-          // handbook the service exposes the one-line repair hint the operator
-          // (or model) needs; forward it without inventing a second source of
-          // truth.
-          ...(serviceFace?.consolidation.repairHint === undefined
-            ? {}
-            : { repairHint: serviceFace.consolidation.repairHint }),
-        },
-        // Crash-recovery surface: while recovery is pending every read path is
-        // degraded, and each parked conflict bundle blocks further generation
-        // commits until an operator resolves it (review P1-1/P1-3).
-        recovery: {
-          pending: isRecoveryPending(root) ? (readRecoveryPending(root) ?? { stage: "unknown" as const }) : null,
-          // R4C-3 + C7 P2-3: status and EVERY read face (inject/read/list/
-          // search/cite/context) share one predicate (marker OR durable
-          // manifest/conflict scan), so one store can never report "degraded"
-          // to one face and "healthy" to another. `pending` still names the
-          // checkpoint marker only: a manifest-only window has no marker id.
-          degraded: isReadFaceRecoveryPending(root),
-          generation: index.consolidationGeneration(),
-          conflicts: inspectConflictBundles(root),
-        },
-        // MB numbers, not just a boolean: "over the soft cap" is a warning,
-        // "over the hard cap" is why a remember was deferred. Present only when
-        // the handbook could be measured.
-        ...(serviceFace === undefined ? {} : { capacity: serviceFace.capacity }),
-        auditCount: index.auditCount(),
-        store,
-        securityLedger,
-      };
-    });
-  } catch (err) {
-    // A store whose database cannot be opened (read-only root, corrupt/locked
-    // file, index.sqlite replaced by a directory) still gets a shaped answer.
-    // The reason is a sanitized error class: the raw driver/fs message embeds
-    // the store path and this answer is copied into the model's tool result.
-    return emptyIntegrationStatus(
-      root,
-      { ...store, degraded: true, reason: `store database is unavailable: ${storeFailureCategory(err)}` },
-      notesQuota,
-      securityLedgerSummary(root),
-      serviceFace?.capacity,
-    );
+    const { status, automatic } = statusFromIndex(root, access, opened.index);
+    return modelStatus(status, automatic);
+  } catch (error) {
+    return unavailable(`store database is unavailable: ${storeFailureCategory(error)}`);
+  } finally {
+    opened.index.close();
   }
 }
 

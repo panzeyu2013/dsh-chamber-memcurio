@@ -19,6 +19,7 @@ import { readLenientText } from "../core/lenient.js";
 import { indexDb } from "../core/paths.js";
 import { listMemory, readMemory } from "../core/read.js";
 import { searchMemory } from "../core/search.js";
+import { consolidationFromIndex } from "./queue.js";
 /** Measure the recovery face without opening the database: the marker is one
  *  stat, the manifest/conflict scans are directory reads. The caller supplies
  *  the DB-side generation marker when it has an open index (status face);
@@ -49,7 +50,14 @@ export function recoveryStatus(root, generation = { seq: 0 }) {
 /** Access probe used by `status` and by `api.integrationStatus`. Never throws:
  *  an unreadable store is a degraded state, not a reason to break the caller. */
 export function probeStoreAccess(root) {
+    return inspectStoreAccess(root);
+}
+export function inspectStoreAccess(root, classify) {
     const abs = resolve(root);
+    const unavailable = (source, error, detail, readable = false) => ({
+        root: abs, exists: true, readable, writable: false, readOnly: source === "layout", degraded: true,
+        reason: classify?.(source, error) ?? detail,
+    });
     let stat;
     try {
         stat = lstatSync(abs);
@@ -58,58 +66,25 @@ export function probeStoreAccess(root) {
         if (err.code === "ENOENT") {
             return { root: abs, exists: false, readable: true, writable: true, readOnly: false, degraded: false };
         }
-        return {
-            root: abs,
-            exists: true,
-            readable: false,
-            writable: false,
-            readOnly: true,
-            degraded: true,
-            reason: `store root is unreadable: ${String(err)}`,
-        };
+        return unavailable("layout", err, `store root is unreadable: ${String(err)}`);
     }
     if (!stat.isDirectory()) {
-        return {
-            root: abs,
-            exists: true,
-            readable: false,
-            writable: false,
-            readOnly: true,
-            degraded: true,
-            reason: "store root is not a directory",
-        };
+        return unavailable("layout", { code: stat.isSymbolicLink() ? "ELOOP" : "ENOTDIR" }, "store root is not a directory");
     }
     const readable = canAccess(abs, fsConstants.R_OK);
     const dbPath = indexDb(abs);
     let writable = canAccess(abs, fsConstants.W_OK);
-    if (writable) {
-        try {
-            const dbStat = lstatSync(dbPath);
-            if (!dbStat.isFile()) {
-                return {
-                    root: abs,
-                    exists: true,
-                    readable,
-                    writable: false,
-                    readOnly: false,
-                    degraded: true,
-                    reason: "index.sqlite is not a regular file",
-                };
-            }
-            writable = canAccess(dbPath, fsConstants.W_OK);
+    try {
+        const dbStat = lstatSync(dbPath);
+        if (!dbStat.isFile()) {
+            const code = dbStat.isSymbolicLink() ? "ELOOP" : "SQLITE_CANTOPEN";
+            return unavailable("database", { code }, "index.sqlite is not a regular file", readable);
         }
-        catch (err) {
-            if (err.code !== "ENOENT") {
-                return {
-                    root: abs,
-                    exists: true,
-                    readable,
-                    writable: false,
-                    readOnly: false,
-                    degraded: true,
-                    reason: `store database is unreadable: ${String(err)}`,
-                };
-            }
+        writable = writable && canAccess(dbPath, fsConstants.W_OK);
+    }
+    catch (err) {
+        if (err.code !== "ENOENT") {
+            return unavailable("database", err, `store database is unreadable: ${String(err)}`, readable);
         }
     }
     return { root: abs, exists: true, readable, writable, readOnly: !writable, degraded: !readable };
@@ -123,13 +98,7 @@ function canAccess(path, mode) {
         return false;
     }
 }
-/** One predicate for "this note still needs consolidation" (B7/R3-S2): never
- *  applied AND not tombstoned. All service faces (status counts, snapshot,
- *  plugin GC) share this so a revoked note is never counted as pending work by
- *  one surface and skipped by another. */
-export function isPendingNote(note) {
-    return !note.applied && (note.revokedAt ?? null) === null;
-}
+export { isPendingNote } from "../core/db.js";
 /** Measure MEMORY.md for the state surface. An unreadable (e.g. oversized)
  *  handbook is measured leniently and flagged, never silently reported as 0
  *  bytes (an oversized handbook used to look like an empty store). */
@@ -212,7 +181,7 @@ export async function read(root, options) {
 /** The filesystem half of the state face (capacity, notes quota, access) is
  *  still measurable on a store whose database cannot be opened; the SQLite half
  *  reports zeroes and `degraded: true` instead of failing the whole status. */
-function degradedStatus(root, access) {
+export function degradedStatus(root, access) {
     return {
         root,
         stage1: { pending: 0, selected: 0, deleted: 0 },
@@ -240,57 +209,38 @@ export async function status(root) {
     let index;
     try {
         index = await Index.create(indexDb(root));
+        return statusFromIndex(root, access, index).status;
     }
-    catch (err) {
-        return degradedStatus(root, {
-            ...access,
-            degraded: true,
-            reason: `store database is unavailable: ${String(err)}`,
-        });
-    }
-    try {
-        const stage1 = index.stageList();
-        const notes = index.noteList();
-        const jobs = index.extractionList();
-        const deferredNotes = Number.parseInt(index.metaGet("consolidation_deferred_notes") ?? "0", 10);
-        const kind = index.metaGet("consolidation_auto_kind");
-        const retryAt = index.metaGet("consolidation_auto_retry_at");
-        const repairHint = index.metaGet("consolidation_capacity_repair_hint");
-        const deferred = Number.isFinite(deferredNotes) && deferredNotes > 0 ? deferredNotes : 0;
-        return {
-            root,
-            stage1: {
-                pending: stage1.filter((row) => row.status === "pending").length,
-                selected: stage1.filter((row) => row.status === "selected").length,
-                deleted: stage1.filter((row) => row.status === "deleted").length,
-            },
-            notes: {
-                total: notes.length,
-                pending: notes.filter(isPendingNote).length,
-                deferred,
-            },
-            extraction: {
-                pending: jobs.filter((job) => job.status === "pending").length,
-                processing: jobs.filter((job) => job.status === "processing").length,
-                blocked: jobs.filter((job) => job.status === "blocked").length,
-                dead: jobs.filter((job) => job.status === "dead").length,
-            },
-            auditCount: index.auditCount(),
-            capacity: capacityStatus(root),
-            consolidation: {
-                ...(kind !== undefined ? { kind } : {}),
-                blocked: kind === "capacity" || kind === "recovery",
-                ...(retryAt !== undefined ? { retryAt } : {}),
-                ...(kind === "capacity" && repairHint !== undefined ? { repairHint } : {}),
-                deferredNotes: deferred,
-            },
-            notesQuota: adHocNotesUsage(root),
-            store: access,
-            recovery: recoveryStatus(root, index.consolidationGeneration()),
-            degraded: false,
-        };
+    catch (error) {
+        return degradedStatus(root, { ...access, degraded: true, reason: `store database is unavailable: ${String(error)}` });
     }
     finally {
-        index.close();
+        index?.close();
     }
+}
+export function statusFromIndex(root, access, index) {
+    const automatic = consolidationFromIndex(index);
+    const { lastErrorKind: kind, nextRetryAt: retryAt } = automatic;
+    const counts = index.statusCounts();
+    const deferredNotes = Number.parseInt(index.metaGet("consolidation_deferred_notes") ?? "0", 10);
+    const repairHint = index.metaGet("consolidation_capacity_repair_hint");
+    const deferred = Number.isFinite(deferredNotes) && deferredNotes > 0 ? deferredNotes : 0;
+    const status = {
+        root,
+        ...counts,
+        notes: { ...counts.notes, deferred },
+        capacity: capacityStatus(root),
+        consolidation: {
+            ...(kind !== undefined ? { kind } : {}),
+            blocked: kind === "capacity" || kind === "recovery",
+            ...(retryAt !== undefined ? { retryAt } : {}),
+            ...(kind === "capacity" && repairHint !== undefined ? { repairHint } : {}),
+            deferredNotes: deferred,
+        },
+        notesQuota: adHocNotesUsage(root),
+        store: access,
+        recovery: recoveryStatus(root, index.consolidationGeneration()),
+        degraded: false,
+    };
+    return { status, automatic };
 }

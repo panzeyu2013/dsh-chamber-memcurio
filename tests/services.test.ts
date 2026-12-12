@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -342,6 +342,7 @@ describe("queue services", () => {
     const state = await queueList(root);
     expect(state.counts).toEqual({ pending: 1, processing: 0, blocked: 1, dead: 1 });
     expect(state.jobs).toHaveLength(3);
+    expect((await integrationStatus(root)).extraction).toEqual(state.counts);
 
     const pendingJob = state.jobs.find((j) => j.jobId === pending.jobId);
     expect(pendingJob).toMatchObject({ status: "pending", sessionId: "q-pending", host: "dsh", provider: "p1" });
@@ -650,6 +651,46 @@ describe("read-only / degraded store surface (R2-P5, task3b)", () => {
     expect(state.store).toMatchObject({ exists: true, readable: false, readOnly: true, degraded: true });
     expect(state.store.reason).toContain("not a directory");
     expect(state.notesQuota.files).toBe(0);
+  });
+
+  test("model and workbench status share counts without reopening the index or loading document bodies", async () => {
+    const root = makeStore("status-counts");
+    await seedRollout(root, "dsh|measured", ["durable evidence"]);
+    const applied = await addAdHocNote(root, "already merged");
+    await addAdHocNote(root, "new note");
+    const index = await Index.create(indexDb(root));
+    try {
+      index.withTransaction(() => {
+        index.noteMarkApplied([applied.id]);
+        index.metaSet("consolidation_deferred_notes", "1");
+        index.metaSet("consolidation_auto_attempts", "2");
+        index.metaSet("consolidation_auto_kind", "capacity");
+        index.metaSet("consolidation_capacity_repair_hint", "shrink handbook");
+      });
+    } finally {
+      index.close();
+    }
+    const workbench = await memoryStatus(root);
+    const open = spyOn(Index, "create");
+    const lists = [spyOn(Index.prototype, "stageList"), spyOn(Index.prototype, "noteList"), spyOn(Index.prototype, "extractionList")];
+    try {
+      const model = await integrationStatus(root);
+      expect(open).toHaveBeenCalledTimes(1);
+      for (const list of lists) expect(list).not.toHaveBeenCalled();
+      expect(model).not.toHaveProperty("degraded");
+      expect(model.stage1).toEqual(workbench.stage1);
+      expect(model.notes).toEqual({ total: 2, pending: 1, deferred: 1 });
+      expect(model.notes).toEqual(workbench.notes);
+      expect(model.extraction).toEqual(workbench.extraction);
+      expect(model.recovery).toEqual(workbench.recovery);
+      expect(model.auditCount).toBe(workbench.auditCount);
+      expect(model.consolidation).toMatchObject({
+        lastErrorKind: "capacity", attempts: 2, blocked: true, deferredNotes: 1, repairHint: "shrink handbook",
+      });
+    } finally {
+      open.mockRestore();
+      for (const list of lists) list.mockRestore();
+    }
   });
 
   test("integrationStatus exposes store access and the security ledger summary", async () => {

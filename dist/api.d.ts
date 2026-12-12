@@ -1,13 +1,13 @@
 /** Stable host-integration surface. Harness packages should import only here. */
-import { listNotesExtended, type AdHocNote, type AdHocNotesUsage, type AddAdHocNoteOptions, type NoteRevokeResult, type RevokeNoteOptions } from "./core/adhoc.js";
-import type { ConflictBundleInfo, ConflictResolution, ConflictResolveResult, RecoveryPendingState } from "./core/generation.js";
+import { listNotesExtended, type AdHocNote, type AddAdHocNoteOptions, type NoteRevokeResult, type RevokeNoteOptions } from "./core/adhoc.js";
+import type { ConflictResolution, ConflictResolveResult } from "./core/generation.js";
 import { listSecurityEvents, recordSecurityEvent, securityLedgerHead, securityLedgerSummary, verifySecurityLedger } from "./core/security-ledger.js";
 import type { SecurityEvent, SecurityHeadCheckpoint, SecurityLedgerCheckpoint, SecurityLedgerSummary, SecurityLedgerVerification } from "./core/security-ledger.js";
 import type { StoreGcPolicy } from "./core/store-gc.js";
 import type { MemoryListResult, MemoryReadResult } from "./core/read.js";
 import type { MemoryHit } from "./core/search.js";
 import { isPendingNote, probeStoreAccess } from "./services/memory.js";
-import type { CapacityStatus, StoreAccess } from "./services/memory.js";
+import type { StatusResult, StoreAccess } from "./services/memory.js";
 /**
  * Crash-recovery surface.
  *
@@ -106,28 +106,8 @@ export { isPendingNote };
 /** Store read/write access probe used by `integrationStatus`. */
 export { probeStoreAccess };
 export type { StoreAccess };
-/** Shape shared by the healthy and the degraded status answer: every field a
- *  consumer may touch is always present, so a store problem degrades VALUES
- *  instead of changing the schema (R2-P5). */
-interface IntegrationStatusResult {
-    root: string;
-    stage1: {
-        pending: number;
-        selected: number;
-        deleted: number;
-    };
-    notes: {
-        total: number;
-        pending: number;
-        deferred: number;
-    };
-    notesQuota: AdHocNotesUsage;
-    extraction: {
-        pending: number;
-        processing: number;
-        blocked: number;
-        dead: number;
-    };
+interface IntegrationStatusResult extends Omit<StatusResult, "degraded" | "consolidation" | "capacity"> {
+    capacity?: StatusResult["capacity"];
     consolidation: {
         last: string | null;
         failed: string | null;
@@ -139,22 +119,6 @@ interface IntegrationStatusResult {
         deferredNotes: number;
         repairHint?: string;
     };
-    recovery: {
-        pending: RecoveryPendingState | {
-            stage: "unknown";
-        } | null;
-        degraded: boolean;
-        generation: {
-            id?: string;
-            seq: number;
-        };
-        conflicts: ConflictBundleInfo[];
-    };
-    capacity?: CapacityStatus;
-    auditCount: number;
-    /** R2-P5: read/write access of the store this status was measured from. */
-    store: StoreAccess;
-    /** G4: hash-chained security ledger summary (count / last / chainOk). */
     securityLedger: SecurityLedgerSummary;
 }
 export declare function integrationStatus(root: string): Promise<IntegrationStatusResult>;

@@ -1,3 +1,4 @@
+import { Index } from "../core/db.js";
 import type { AdHocNotesUsage } from "../core/adhoc.js";
 import type { ConflictBundleInfo, RecoveryPendingState } from "../core/generation.js";
 import { listMemory, readMemory } from "../core/read.js";
@@ -116,14 +117,8 @@ export interface StoreAccess {
 /** Access probe used by `status` and by `api.integrationStatus`. Never throws:
  *  an unreadable store is a degraded state, not a reason to break the caller. */
 export declare function probeStoreAccess(root: string): StoreAccess;
-/** One predicate for "this note still needs consolidation" (B7/R3-S2): never
- *  applied AND not tombstoned. All service faces (status counts, snapshot,
- *  plugin GC) share this so a revoked note is never counted as pending work by
- *  one surface and skipped by another. */
-export declare function isPendingNote(note: {
-    applied: boolean;
-    revokedAt?: string | null;
-}): boolean;
+export declare function inspectStoreAccess(root: string, classify?: (source: "layout" | "database", error: unknown) => string): StoreAccess;
+export { isPendingNote } from "../core/db.js";
 export interface StatusResult {
     root: string;
     stage1: {
@@ -181,9 +176,17 @@ export declare function read(root: string, options: {
     maxLines?: number;
     maxTokens?: number;
 }): Promise<ReadResult>;
+/** The filesystem half of the state face (capacity, notes quota, access) is
+ *  still measurable on a store whose database cannot be opened; the SQLite half
+ *  reports zeroes and `degraded: true` instead of failing the whole status. */
+export declare function degradedStatus(root: string, access: StoreAccess): StatusResult;
 /** Status counts for the state face (stage/notes/extraction/audit).
  *
  *  Fail-soft (R2-P5): a read-only or structurally broken store must answer
  *  `degraded: true` with the filesystem-measurable fields intact instead of
  *  throwing out of the workbench snapshot and the model-facing status tool. */
 export declare function status(root: string): Promise<StatusResult>;
+export declare function statusFromIndex(root: string, access: StoreAccess, index: Index): {
+    status: StatusResult;
+    automatic: import("./queue.js").ConsolidationState;
+};

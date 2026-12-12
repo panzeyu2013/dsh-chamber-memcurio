@@ -1,4 +1,5 @@
 import type { ExtractionJobStatus } from "../core/db.js";
+import { Index } from "../core/db.js";
 export interface QueueJob {
     jobId: string;
     sessionId: string;
@@ -39,5 +40,6 @@ export interface ConsolidationState {
 /** Extraction-queue detail for the state surface: live (non-completed) jobs
  *  with redacted errors; counts per status. */
 export declare function list(root: string): Promise<QueueState>;
+export declare function consolidationFromIndex(index: Index): ConsolidationState;
 /** Automatic-consolidation state (meta keys written by the engine). */
 export declare function consolidation(root: string): Promise<ConsolidationState>;

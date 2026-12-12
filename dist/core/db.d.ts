@@ -491,6 +491,24 @@ export declare class Index {
         busyTimeoutMs?: number;
     }): void;
     auditRecent(limit?: number): SqlRow[];
+    statusCounts(): {
+        stage1: {
+            pending: number;
+            selected: number;
+            deleted: number;
+        };
+        extraction: {
+            pending: number;
+            processing: number;
+            blocked: number;
+            dead: number;
+        };
+        notes: {
+            total: number;
+            pending: number;
+        };
+        auditCount: number;
+    };
     auditCount(): number;
     /** Keep diagnostics useful without allowing unattended hook traffic to grow
      * the audit table forever. Automatic pruning runs every 256 inserts, so the

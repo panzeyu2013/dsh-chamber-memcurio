@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,7 +15,7 @@ import { Index } from "../src/core/db.js";
 import { clearRecoveryPending, hasPendingRecovery, isRecoveryPending, prepareGeneration } from "../src/core/generation.js";
 import { isReadFaceRecoveryPending, renderMemoryContext } from "../src/core/inject.js";
 import { ensureLayout, indexDb, memoryWorkspace } from "../src/core/paths.js";
-import { openDb } from "../src/core/sqlite.js";
+import { isSqliteBusyError, openDb, WRITE_BUSY_TIMEOUT_MS } from "../src/core/sqlite.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
 
 let dir: string;
@@ -110,17 +110,28 @@ describe("bad store: model read tools degrade instead of throwing (R5)", () => {
     );
 
     const status = await integrationStatus(root);
-    expect(status.store).toMatchObject({ degraded: true, readable: false });
+    expect(status.store).toMatchObject({ degraded: true, readable: false, reason: "store layout is unavailable: ENOTDIR" });
     expect(status.stage1).toEqual({ pending: 0, selected: 0, deleted: 0 });
   });
 
   test("index.sqlite is a directory", async () => {
     const root = join(dir, "index-is-a-dir");
     mkdirSync(join(root, "index.sqlite"), { recursive: true });
+    expect((await integrationStatus(root)).store.reason).toBe("store database is unavailable: SQLITE_CANTOPEN");
     await expectDegradedReadFaces(root);
     expect(reasonOf(await integrationSearch(root, "deployment token"))).toBe(
       "store database is unavailable: SQLITE_CANTOPEN",
     );
+  });
+
+  test("status never initializes a database through a symbolic link", async () => {
+    const root = join(dir, "linked-index");
+    const target = join(dir, "outside.sqlite");
+    mkdirSync(root);
+    symlinkSync(target, indexDb(root));
+    const status = await integrationStatus(root);
+    expect(status.store).toMatchObject({ degraded: true, reason: "store database is unavailable: ELOOP" });
+    expect(existsSync(target)).toBe(false);
   });
 
   test("index.sqlite holds non-SQLite bytes (corrupt database)", async () => {
@@ -410,32 +421,35 @@ describe("a read face pays at most one write budget (P1-1)", () => {
     seed.close();
 
     const writer = await openDb(indexDb(root));
-    // Another connection holds the write lock for the WHOLE read. Before the
-    // P1-1 fix the open itself took BEGIN IMMEDIATE (wait 20s, fail) and the
-    // failed-migration audit spent a SECOND budget: the face answered degraded
-    // after ~40s. The open's schema precheck is now read-only, so the only write
-    // left is the face's best-effort audit INSERT: one swallowed budget, and the
-    // answer stays healthy.
-    writer.exec("BEGIN IMMEDIATE");
-    const started = Date.now();
-    let elapsed = -1;
-    const list = await (async () => {
+    const realTime = process.env.DSH_TEST_REALTIME === "1";
+    const audit = Index.prototype.audit;
+    const conflicts: string[] = [];
+    const probe = spyOn(Index.prototype, "audit").mockImplementation(function (this: Index, action, ns, detail, options) {
       try {
-        return await integrationList(root);
-      } finally {
-        elapsed = Date.now() - started;
-        try {
-          writer.exec("ROLLBACK");
-        } catch {
-          // the read face never joined the writer's transaction
-        }
-        writer.close();
+        // Only shorten this connection's diagnostic write. Open, migration,
+        // listing and the other connection's SQLite lock remain real.
+        audit.call(this, action, ns, detail, realTime ? options : { busyTimeoutMs: 25 });
+      } catch (error) {
+        if (isSqliteBusyError(error)) conflicts.push(action);
+        throw error;
       }
-    })();
-    expect(list.degraded).toBeUndefined();
-    expect(list.entries.some((entry) => entry.path === "MEMORY.md")).toBe(true);
-    // One write budget is 20s; two budgets (the old regression) are >40s.
-    expect(elapsed).toBeLessThan(35_000);
+    });
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const started = performance.now();
+      const list = await integrationList(root);
+      const elapsed = performance.now() - started;
+      expect(list.degraded).toBeUndefined();
+      expect(list.entries.some((entry) => entry.path === "MEMORY.md")).toBe(true);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(conflicts).toEqual(["integration.list"]);
+      if (realTime) expect(elapsed).toBeGreaterThanOrEqual(WRITE_BUSY_TIMEOUT_MS - 1_000);
+      expect(elapsed).toBeLessThan(realTime ? 35_000 : 5_000);
+      writer.exec("ROLLBACK");
+    } finally {
+      probe.mockRestore();
+      writer.close();
+    }
   }, 60_000);
 });
 
