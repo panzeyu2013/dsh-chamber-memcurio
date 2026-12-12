@@ -10,7 +10,7 @@
 
 **不需要额外模型凭据，没有后台 daemon，没有向量数据库**——模型访问走宿主自己的 `ctx.llm` 路由，引擎核心零运行时依赖（`node:sqlite`），唯一运行时依赖是配置面用的 schemastery。
 
-> 状态：开发者预览（v0.0.17，未上 registry，按带校验和的 Release tarball 安装）。自动记忆闭环已可用；崩溃恢复（半应用 generation 前滚/回滚 + 冲突泊位/收敛 + 读面降级）、运维回退（`state/history` → `MEMORY.md`/`memory_summary.md`）、两阶段修剪（outbox → `state/pruned` 归档 → ledger，citation keep-set 保护）与容量闸（软/硬上限、blocked(capacity)、deferred notes）已可用；本版新增 schema v12（MEMORY.md 块镜像 + `pinned:`/块级保留保护、ad-hoc note 来源/撤销/过期墓碑回收）、可选的 FTS5 检索后端（`searchBackend`，默认 lexical）与 `state/security` 哈希链安全账本；孤儿 store 的隔离/恢复/清除（默认开启：空店 3h / 孤儿 12h / trash 7 天；0 可关闭）已可用；可视化记忆工作台是下一里程碑，见 [docs/todo.md](docs/todo.md)。
+> 状态：开发者预览（v0.0.18，未上 registry，按带校验和的 Release tarball 安装）。自动记忆闭环已可用；崩溃恢复（半应用 generation 前滚/回滚 + 冲突泊位/收敛 + 读面降级）、运维回退（`state/history` → `MEMORY.md`/`memory_summary.md`）、两阶段修剪（outbox → `state/pruned` 归档 → ledger，citation keep-set 保护）与容量闸（软/硬上限、blocked(capacity)、deferred notes）已可用；本版新增 schema v12（MEMORY.md 块镜像 + `pinned:`/块级保留保护、ad-hoc note 来源/撤销/过期墓碑回收）、可选的 FTS5 检索后端（`searchBackend`，默认 lexical）与 `state/security` 哈希链安全账本；孤儿 store 的隔离/恢复/清除（默认开启：空店 3h / 孤儿 12h / trash 7 天；0 可关闭）已可用；可视化记忆工作台是下一里程碑，见 [docs/todo.md](docs/todo.md)。
 
 ## 核心优点
 
@@ -63,11 +63,13 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 ## 快速开始
 
-要求 node >= 22.13（`node:sqlite`，无需 flag）与一个可用的 DSH profile。注意：这是**本插件**的下限；宿主 DSH `0.2.2` 线自身要求 Node >= 24.9、`0.2.3-alpha` 线要求 `^24.22.3 || >=26.13.1`（`0.2.1-rc.x` 不要求），宿主版本要求以 DSH 为准。尚未发布 registry，直接装 Release 里的 tarball：
+v0.0.18 已适配 DSH `0.3.0-alpha.1`，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha 与 0.3.0-alpha.1 需要 `^24.22.3 || >=26.13.1`。
+
+安装以下 Release 包后重启对应实例，已有 v12 记忆库可直接使用。
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.17/memcurio-dsh-plugin-0.0.17.tgz
+  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 从源码构建（开发用）：
@@ -76,8 +78,8 @@ dsh plugin --profile <profile> add \
 git clone https://github.com/panzeyu2013/memcurio && cd memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js（产物已提交，CI 校验不漂移）
-bun pm pack            # → memcurio-dsh-plugin-0.0.17.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.17.tgz
+bun pm pack            # → memcurio-dsh-plugin-0.0.18.tgz
+dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 `cordis.patch.yml` 会把插件自动插入 profile，默认 `scope: workspace` / `injectContext: true` / `registerTools: true`，无需手改配置。
@@ -145,8 +147,13 @@ DSH 生态已有其他记忆插件，社区也有通用记忆层。memcurio 的�
 工具链 bun 1.3.14（与 CI 对齐）；发布运行时是 node（CI 有 node 冒烟导入插件入口）。
 
 ```bash
-bun run test          # 全量测试（并行隔离，默认）
-bun run test:coverage # CI 门禁：串行 + 覆盖率下限（函数 90 / 行 93）
+bun run test            # 默认使用内存盘，按文件隔离并行
+bun run test:coverage   # 串行覆盖率，分别检查全表和 src + client
+bun run test:disk       # 普通文件系统，全套快速测试
+bun run test:durability # 磁盘专项，使用生产锁超时
+bun run check:static    # 工作流校验、类型检查和 lint
+bun run check:tests     # 并行全套和串行覆盖率
+bun run check:full      # 静态检查、构建、测试、打包校验、Node 冒烟和离线评估
 bun run test:serial   # 单进程隔离（排障/对比覆盖率）
 bun run smoke:node    # node:sqlite 驱动实跑（node >= 22.13，需 node 在 PATH）
 bun run typecheck     # src / tests / scripts / client
@@ -160,7 +167,7 @@ bun run eval:collect verify # v2 fixture 隐私/consent/provenance + 离线 rebu
 bun run verify:workflows    # CI action pin 与 release 结构校验
 ```
 
-设计原则、代码风格、测试与提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+用 `bun run test --profile` 保留耗时和 JUnit 报告。内存盘选项、分片和覆盖率下限见[测试契约](docs/contract.md#测试契约)。设计原则、代码风格、测试与提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## License
 

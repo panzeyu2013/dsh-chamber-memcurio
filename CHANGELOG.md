@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-12
+
+This developer preview adds DSH 0.3 support. Existing v12 memory stores require no migration. Install the release tarball in your DSH profile and restart the instance. DSH 0.3.0-alpha.1 requires Node.js `^24.22.3 || >=26.13.1`.
+
+### Changed
+
+- Run the default test suite in a private RAM workspace. Add disk durability checks, stable shards, timing reports and coverage floors for the server and client sources.
+- Target DSH `0.3.0-alpha.1`, keep the `0.2.2-rc.3` peer floor, and exercise six web host versions in CI and the release gate. The test host now uses the separate session data and storage services and the native tool registry.
+- Share status projections across the workbench and `memory_status`. Count queue rows in SQLite without loading document bodies or extraction snapshots.
+
+### Fixed
+
+- Allow stores to open without SQLite FTS5, including on Node.js 22.13.0. An explicit FTS5 search falls back to lexical retrieval on these builds.
+- Skip database initialization when status detects a non-regular index path or a symlink.
+- Capture session history before queued replay, keep the first event of an empty re-enabled session, and use the host's active model selection when available.
+- Redact credentials before cutting a summary to the injection budget. Keep prompt injection checks scoped to the visible window and preserve supplementary Unicode characters at both cuts.
+
 ## [0.0.17] - 2026-11-30
 
 A follow-up hardening pass for the 0.0.16 review residues: oversized-file operations, derived-index rule provenance, ledger lock/evidence, eval locator fidelity, and immutable release tags. No schema/data migration.

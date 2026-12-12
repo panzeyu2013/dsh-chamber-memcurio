@@ -7,7 +7,7 @@
 
 ### 前置条件
 
-- **node >= 22.13**（`node:sqlite`，零原生编译、无需 flag；22.5–22.12 窗口需要 `--experimental-sqlite`）。这是插件自身下限；宿主 DSH `0.2.2` 线要求 Node >= 24.9（`0.2.1-rc.x` 不要求），以宿主为准
+- **Node.js** 运行插件需要 ≥ 22.13，以便使用内置的 `node:sqlite`。运行 DSH 还需满足宿主要求。0.2.2 要求 ≥ 24.9，0.2.3-alpha 和 0.3.0-alpha.1 要求 `^24.22.3 || >=26.13.1`。
 - 一个可用的 **DSH profile**（`dsh` CLI，见 DeepSeek Harness 文档）
 - 从源码构建还需要 **bun 1.3.14**（与 CI 对齐；`bun:test`/`bun:sqlite` 仅测试与构建期使用，运行时是 node）
 
@@ -16,17 +16,17 @@
 开发者预览阶段未发布到 npm，统一从 Release tarball 或本地打包安装：
 
 ```bash
-# 方式一：直接装 Release 资产（每个 tag 自动构建，附 .sha256）
+# 方式一，安装适配 DSH 0.2 和 0.3 的 Release 包
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.17/memcurio-dsh-plugin-0.0.17.tgz
+  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 
 # 方式二：从源码本地打包
 git clone https://github.com/panzeyu2013/memcurio
 cd memcurio
 bun install --frozen-lockfile   # prepare 只校验提交制产物，不构建
 bun run build                   # tsc → dist/ + esbuild → lib/client.js（产物随仓库提交，CI 校验防漂移）
-bun pm pack                     # 生成 memcurio-dsh-plugin-0.0.17.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.17.tgz
+bun pm pack                     # 生成 memcurio-dsh-plugin-0.0.18.tgz
+dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 bundle 清单（`cordis.patch.yml`）会自动把插件插入 profile，**不要手工复制配置行**。默认配置即 `scope: workspace`（按绝对工作区路径隔离存储）、`injectContext: true`（pre-step 注入）、`registerTools: true`（注册七个原生记忆工具）；记忆 UI 的 host 桥与同源传输（事件打标、快照、`/memcurio` 路由）**恒开且不是配置项**（v1.7 产品决定：没有必须关闭的场景）。
@@ -81,11 +81,17 @@ Workspaces 面板会写同一份配置；手改时 key 必须是 canonical 路�
 
 | 操作 | 步骤 |
 |---|---|
-| 升级 | 拉取新代码 → `bun install --frozen-lockfile && bun run build && bun pm pack` → 用 `dsh` 的插件管理命令以新 tarball 替换旧版本。**运行时兼容门**：`dsh-app-boot` 的 `evaluatePluginCompatibility` 把包内每个 `@deepseek-ai/dsh*` peer 按**运行时版本**（prerelease 参与）判定；不满足时 `dsh plugin add` 直接 `installation rejected` 退出 1，boot 前置检查把该 bundle 标 disabled/skipped（stderr 警告，插件不加载）。因此 **DSH 运行时与插件必须成对升级**：0.0.3（peer `^0.1.7-rc.2`）装不进 0.2.x 运行时，本次对齐后的 peer `^0.2.2-rc.3` 也装不进 0.2.2-rc.2 及更早运行时（实测可安装集合是 `>=0.2.2-rc.3 <0.3.0-0`：0.2.2-rc.2、任何 0.3.0 预发布、1.0.0 同样被拒） |
+| 升级 | 用 `dsh plugin --profile <profile> add <tarball>` 安装匹配宿主版本的发布包，再重启实例。DSH 在安装与启动时检查六个 DSH peer，版本不匹配时会拒绝安装或跳过加载。 |
 | 回滚 | 重新打包旧提交（`git checkout <旧tag/commit>`）后同路径替换 |
 | 卸载 | 用 `dsh` 的插件管理命令移除插件；记忆数据（`＜DSH home＞/memcurio/…`）不会被插件卸载删除，如需清理手动删除对应 store |
-| 契约注意 | DSH 自身是开发者预览：**每次 DSH 升级都要重核 peer 契约**（devDeps 当前对齐 `0.2.3-alpha.2`，peer 范围 `^0.2.2-rc.3` 是下限，只支持 0.2.2-rc.3 及此后到 `<0.3.0-0` 的宿主；`cordis` peer 写 `^4.1.0 || ~4.2.0-alpha.1` 以同时覆盖 0.2.2 稳定线（4.1.0）与 0.2.3 alpha 线（4.2.0-alpha.1））。不匹配时 `dsh plugin add` 拒绝安装、boot 时该 bundle 被 disabled/skipped（见“升级”行），此时必须成对升级或回滚。另注意 **bun 的增量 lock 更新不会重解析陈旧的 peer 闭包**（0.2.0-rc.1 升级时实测：只改直接依赖后，`dsh-sandbox` 等 7 个经 peer 引入的包仍停在旧版，`--frozen-lockfile` 会把它固化进 CI）；当前 25 个 `@deepseek-ai/dsh-*` devDependencies 全部显式钉在同一版本（含 `dsh-tool-executor-native`，不再有只经 peer 引入的包），升级后仍须核对 lock/node_modules 零旧版残留。**Cordis 生态必须成组移动**（cordis / cordis-plugin-loader / cosmokit / schemastery）：`0.2.2-alpha.3` 升级时实测，loader 停在被钉住的 `1.0.7-alpha.1` 而宿主要求 `1.0.7-alpha.2` 时，测试宿主抛的是 `this.entry` 空引用（旧监听的 `this` 语义），看起来像插件 bug 而不是依赖失配——所以升级后必须逐个核对这 4 个包的解析版本 |
+| 契约注意 | 开发依赖锁定 `0.3.0-alpha.1`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1</code>，显式列出 0.2.3 预发布线以兼容 npm 的版本解析。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
 | peer 为何全标 optional | 7 个 `@deepseek-ai/*` peer 一律标 optional：运行期 value import 的 `dsh-tools`/`dsh-llm` 在真实 profile 里由 `dsh-base` 保证存在，标 optional 只为让开发组合（以及 `bun install`）不因缺 peer 失败或装出重复副本。这不代表缺服务可用：`tools`/`llm`/`sessions` 缺失时插件按既有契约等待注入（见 [contract.md](contract.md)） |
+
+### 0.0.17 → 0.0.18 升级注意
+
+- 原有 v12 记忆库可直接使用，无需手工迁移。DSH 0.3.0-alpha.1 需要 Node.js `^24.22.3 || >=26.13.1`。升级插件后重启对应的 DSH 实例。
+- 本版增加 DSH 0.3 的会话历史读取和原生工具注册适配，保留从 0.2.2-rc.3 起的 0.2 支持。旧版 0.0.17 安装包未声明 0.3 兼容性。
+- 缺少 SQLite FTS5 时，显式选择全文检索会回退到词法检索。已有全文索引的库执行永久删除时仍需要可访问该索引的运行时。
 
 ### 0.0.8 → 0.0.9 升级注意
 
@@ -174,14 +180,20 @@ Workspaces 面板会写同一份配置；手改时 key 必须是 canonical 路�
 - **`memory_status` 显示 `blocked(capacity)` 或 `notes.deferred > 0`？** 手册/ad hoc 组触到硬上限（MEMORY.md 224KiB、ad hoc 32KiB 等），自动整合被 park 为 blocked(capacity)（6h 退避，不烧失败预算），rule 写不下的 remember 被 defer 并计数。按 `capacity.softWarnings` 与 status 的 `consolidation.repairHint`（审计 `consolidate.capacity_repair`，同一文本存在 meta `consolidation_capacity_repair_hint`）手工压缩对应文档；回到 hard 以下会自动清退避并审计 `consolidate.capacity_repaired`。>1MiB 的手改托管文档无法进入生成协议，需要手工拆分/裁剪（审计 `consolidate.oversized` 给出文件名）。
 - **搜索/读记忆返回 degraded 或空结果？** 先看 `memory_status.recovery.degraded` 与 `store.degraded/reason`：recovery pending（`state/recovery_pending.json` 或残留 generation manifest/未解决冲突）时读面主动降级而不是给半应用内容；store 打不开或 memory 文件结构性坏掉时读面返回降级占位 + 脱敏 reason（`store layout/database is unavailable: <SQLITE_*|E*|类名>`、read/context 的 `store memory file is unavailable: <E*>`），写面仍 fail-closed。重启/下一次采纳会先跑恢复；仍 pending 时看审计 `recovery.pending`，用 `memcurio-restore conflicts list|resolve` 收敛冲突泊位后即可恢复；结构性坏文件（如 `MEMORY.md` 被换成目录）修好目录后立即恢复，不需要重启。
 - **`blocked(recovery)` 是什么意思？** 自动整合在恢复无法证明 store 安全时 park（kind=recovery，不烧 attempts），与 `blocked(capacity)` 同属确定性等待态；修好恢复后下一轮用户活动即重试。
+- **运行时缺少 FTS5 时怎么办？** 插件可在没有 FTS5 的 SQLite 上建库，例如 Node.js 22.13.0 的 Linux 发行包。选择 `fts5` 后，查询会回退到 `lexical` 并记录 `search.backend_fallback`。换到支持 FTS5 的运行时打开同一份库时，缺失的索引表会自动补建。已有全文索引的库执行永久删除时，需要能访问该索引的运行时，否则删除事务会回滚，以免索引保留已删内容。
 - **`searchBackend: fts5` 的检索结果和默认不同？** fts5 用 `memory_fts` 派生索引取候选：二字 CJK 与 ASCII 词前缀能命中（`deploy` 命中 `deployment`），但故意不复现 lexical 的「任意 ASCII 中缀子串」召回，所以默认仍是 `lexical`。索引在 MEMORY.md / rollout summaries / skills 变化后按 revision 重建（首次搜索会付出一次构建成本；单次构建有 2s 墙钟预算，超预算或超 32MiB/250k 行会放弃本次构建/截断，回退 lexical 并审计；同一 revision 不重复重试，文件变化后自动重试）；查询无法被索引语法表示或索引异常时自动回退 lexical，审计 `search.backend_fallback`，搜索本身不会失败。
 - **怎么确认安全动作的账本没被改？** `state/security/ledger-<yyyy-mm>.jsonl` 是 sha256 链（`seq` 连续、`prevHash` 链接前一条），另有 `state/security-head.json` 记录最新 `seq`/`hash`/总 `count`：链自身看不见「尾部被裁掉」和「最新月文件被删」，这两类由 head 检查点发现。在源码检出内跑 `bun scripts/memcurio-restore.ts security verify --root <store>`（链或 head 任一失败 exit 1，干净 exit 0），或调 `api.verifySecurityLedger(root)`（`ok` 只判链，`checkpoint` 判 head：`present/ok/reason?/expected/actual`）；`memory_status.securityLedger` 的 `chainOk`/`checkpointOk` 是同源投影，`security list` 列出事件。head 缺失/不一致时可跑一次 `security verify --repair-head --confirm` 显式重建（链坏拒绝；先追加 `security.repaired` 证据再按账本重建）。它只证明「本地文件未被局部改写/裁剪」，不抗有写权限者的整链+head 重算，也不抗整体删除（见本文「安全账本」与 Known limitations）。
 
 ### 从源码开发
 
 ```bash
-bun run test          # 全量测试（并行隔离）
-bun run test:coverage # CI 门禁：串行 + 覆盖率下限
+bun run test            # 默认使用内存盘，按文件隔离并行
+bun run test:coverage   # 串行覆盖率，分别检查全表和 src + client
+bun run test:disk       # 普通文件系统，全套快速测试
+bun run test:durability # 磁盘专项，使用生产锁超时
+bun run check:static    # 工作流校验、类型检查和 lint
+bun run check:tests     # 并行全套和串行覆盖率
+bun run check:full      # 静态检查、构建、测试、打包校验、Node 冒烟和离线评估
 bun run test:serial   # 单进程隔离（排障）
 bun run typecheck     # src/tests/scripts/client 全覆盖
 bun run lint          # biome lint（格式化器有意禁用）
@@ -193,7 +205,7 @@ bun run eval:retrieval:v2   # 真实数据 fixture（evals/quality/v2）
 bun run eval:collect verify # v2 fixture 隐私/consent/provenance + 离线 rebuild 一致性
 ```
 
-详细设计原则与提交规范见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
+默认临时目录、磁盘复测、耗时报告和分片参数见[测试契约](contract.md#测试契约)。详细设计原则与提交规范见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
 ## DSH 集成面
 
@@ -332,27 +344,19 @@ Settings integration is optional (the upstream 0.1.7 pattern): the plugin does n
 
 The legacy manual probe `scripts/probe-dsh-profile.sh` packs the committed tree (`bun pm pack --ignore-scripts`) and installs that tarball into an isolated DSH profile; it asserts that (a) the packaged entry imports from the profile, and (b) the composed tree (`dsh --profile … --dump-config`) carries the `memcurio` row with its inject list and config. The CI matrix below supersedes it for release decisions.
 
-`scripts/probe-compat.ts` is the version matrix used by CI and the release gate. For one host version it installs the CLI, materializes a `web` profile, packs this package, runs the real `dsh plugin add` gate against it, materializes the host bundles with bun (the gate itself forwards to pnpm; bun's flat tree is node-resolvable, but the matrix does not boot a pnpm-hoisted tree — recorded as a todo), composes the tree, boots the web host under Node and asserts the surface: root 200; `/memcurio/snapshot` 403 with a bogus token **and no session cookie** (the plugin registers the route with `auth: "anonymous"`; DSH >= 0.2.3-alpha.2 defaults `WebRoute.auth` to `required`, so a 401/503 here proves the host admission layer intercepted instead of the plugin's token gate) and the plugin's `forbidden` body; HEAD 405 (route-specific method guard); a **valid token read from the boot payload** reaches the dispatcher and returns 404 `unknown-session`; the revisioned client bundle link in the boot payload fetches 200 and contains the client code; an unknown `/memcurio-*` path returns 404. `--all` runs every `SUPPORTED_HOSTS` entry (`0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` and `0.2.3-alpha.2`) and `--clean` removes each successful work directory. `--work` is confined to `.dsh-tmp` or the OS temporary directory. Booting the web app requires a real Node.js runtime: under bun even the plugin-free baseline fails to activate the web app's loader entries.
+Run `bun run build` and `bun scripts/probe-compat.ts --all --clean` with Node.js, npm, pnpm and curl on PATH. For one host, use `--version 0.3.0-alpha.1`. The [matrix](../scripts/compat-hosts.ts) covers `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.4` and `0.3.0-alpha.1`. Each run creates an isolated web profile, packs the plugin with Bun and installs it through the host's `dsh plugin add` gate using pnpm. npm installs the CLI, web bundles and exact versions of all DSH peers. The probe checks the installed code against the build, composes the profile, checks configuration validation and boots Node.js on a loopback port. `--cache` selects an npm cache. `--clean` removes successful test profiles. Use a dedicated `--work` directory under `.dsh-tmp` or the OS temporary directory, since the probe recreates it.
+
+HTTP checks cover the root and client bundle (200), the workspace inventory (200), an invalid token without cookies (403 with the plugin's forbidden response), HEAD (405), a valid boot token with an unknown session (404), and an unknown route (404).
 
 ### Profile-plane facts
 
-In a composed `web`-family profile the root plane provides the services this plugin injects — `llm` (`@deepseek-ai/dsh-llm`), `tools` (`@deepseek-ai/dsh-tools`), its executor (`@deepseek-ai/dsh-tool-executor-native`, mounted by `dsh-base` next to the registry) and `session` (`@deepseek-ai/dsh-session`), plus the optional settings surface (`@deepseek-ai/dsh-settings` with its config editor), while the web-app layer merely disables concrete entries (`tool-bash`, `tool-pwsh`, `tool-jobs`, `tool-fs`, `tool-fs-search`, `agent-instructions`, `skill-*`). Consequences: a root-plane insert row (this package's `cordis.patch.yml`) is the right mounting point, and because the built-in fs tools are disabled in the web profile, read-hit telemetry comes from this plugin's own `memory_read`/`memory_search` tools.
+The root entry in `cordis.patch.yml` consumes the host's `llm`, `tools` and `sessions` services. Older profiles mount `dsh-tool-executor-native`. DSH 0.3 mounts `dsh-tool-registry-native` and provides session data and storage separately. Session adoption records the exclusive log end before queuing work and uses `readEvents` where available. Older hosts provide `snapshotEvents`. The workspace gate resumes at the next sequence number, including zero in an empty session. The plugin reads the active pre-step model selection before falling back to the agent's creation defaults.
 
 ### Validation boundary
 
-Local suites cover strict TypeScript compilation against the published DSH `0.2.3-alpha.2` devDependency packages (plugin sources and tests), deterministic workspace isolation (including the no-cwd fallback), lifecycle and compaction regressions, event-lane/worker-lane queue behavior (model work never blocks pre-step or flush; retire drains pending extractions under a bounded budget while store-scoped Phase 2 keeps running, aborts in-flight extraction calls and disposes the adapter so retry timers cannot burn dead-letter attempts), automatic Phase-2 triggering, citation and native read-tool usage telemetry, seed replay (tool telemetry rebuild), and the public integration read/write surface (including the injection gate on memory reads). The usage-telemetry preset is pinned to the DSH built-in tool names (`read`/`grep`/`glob`/`bash`/`pwsh`). The suite runs on a test host that mounts the tool registry and its native executor together, mirroring `dsh-base`; `tests/support/host.ts` is the single composition point. Tool calls execute through that executor (`executeOne()` wraps the batch API). A separate compatibility matrix installs the packed tarball into an isolated profile for each `SUPPORTED_HOSTS` entry (`0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`), composes the bundle, boots the web host and asserts the mounted surface (forbidden body, HEAD 405, valid-token snapshot dispatch, served client bundle, unknown route 404). Not covered as an automated suite: a full application turn against a live model. DSH is itself a developer preview, so peer versions and event schemas must be rechecked on every DSH upgrade.
+The local suite compiles against DSH `0.3.0-alpha.1`. The test host in `tests/support/host.ts` mounts the session data, store, projection, system prompt, tool registry and LLM services. It exercises replay, compaction, workspace isolation, model routing, tool batches, evidence collection, citation and background work. The matrix validates installation and the Web HTTP contract. A live model turn, assistive technology and end-to-end browser rendering require separate checks.
 
-The `0.2.0-rc.1` alignment was verified statically against the published packages and the frontend bundle: every audited `lib/` file is byte-identical to `0.1.7-rc.2` except the `dsh-session` repair refactor and a `dsh-commands` event-map member reorder, the client bundles are byte-identical, the platform seed table is unchanged, and the runtime compatibility gate accepts the aligned `^0.2.0-rc.1` peers on 0.2.x while rejecting them on 0.1.x. The 0.2.0 line is booted by the compatibility matrix (`0.2.0-rc.1`).
-
-The `0.2.1-rc.2` line removes `ConfigFormSnapshot.mode` (0.2.1-alpha.3: process-local settings ended once every authenticated browser synced through the Host document) and renames `evaluatePluginCompatibility`'s rejection payload from `peers` to `requirements` (0.2.1-alpha.4). The plugin mirrors the removed field as an optional legacy signal, so the `0.2.0` line keeps reporting a remote browser as read-only rather than unexposed, and the compatibility test defensively accepts either diagnostic shape (`peers` or `requirements`). Every symbol the plugin imports is unchanged (the session format version stays 4); `dsh-tools` dropped `'both'` from its published `ToolPresentationMode` and `dsh-llm` dropped its INVARIANT handling, neither of which the plugin uses. `@deepseek-ai/dsh-invariants` is not published on the 0.2.1 line and was only ever a devDependency.
-
-The `0.2.2-alpha.2` line moves tool execution out of `dsh-tools` into an executor plugin: `dsh-base` mounts `@deepseek-ai/dsh-tool-executor-native` unconditionally (PTC is an opt-in overlay), `ctx.tools.execute` now takes a batch and delegates it to the selected executor, and prompt assembly asks that executor for the tool schemas. The plugin's registration contract (`ctx.tools.register(defineTool(...))`), its prompt section API and the `tools/result` event are unchanged, so shipped code is untouched; test hosts must mount an executor. The same line raises the host's Node floor to 24.9 (the plugin's own floor stays 22.13), renames the settings fiber accessor to `effectiveConfig` (same value), and adds optional `optionalDependencies` / `dsh.bundle.platforms` / `listedByDefault` manifest fields. The plugin's runtime `schemastery` range now follows the host's `~3.19.0` so the config schema shares the host's copy on the supported line; the host recognizes schemastery schemas through `Symbol.for("schemastery")` + `meta`/`type` and rebuilds form schemas from `toJSON()`.
-
-The `0.2.2-alpha.3` line moves the Cordis ecosystem as one set (`cordis 4.0.6-alpha.2`, `cordis-plugin-loader 1.0.7-alpha.2`, `schemastery 3.18.6-alpha.2`, `cosmokit 1.8.7-alpha.2`) and is otherwise a host-side feature release (`dsh-schedule` and its client surface, workspace/sidebar UI, `dsh-plugin-manager`, `dsh-api-session-controller`). Of the plugin's 24 pinned devDependencies only seven change code — `dsh-app-boot`, `dsh-client-ui-settings` (types and README), `dsh-commands`, `dsh-llm`, `dsh-session-projection`, `dsh-settings`, `dsh-system-prompt` — and every surface the plugin imports stays compatible: `dsh-agent`/`dsh-session`/`dsh-tools`/`dsh-compaction`/`dsh-home-paths`/`dsh-scope` are manifest-only; `dsh-system-prompt` only adds the `TOOL_APPLY_PATCH`/`TOOL_SCHEDULE` priorities; `dsh-llm` turns `GenerateOptions.purpose` into a generic whose default admits no member (`purpose?: never`), so a caller that passes one must declare it and the plugin passes none; `dsh-settings` keeps `configure()`'s owner identity (`fiber.ctx.fiber === fiber`, measured); the `tool.call.toolview` and `conversation.chat.node` keyed slot definitions are unchanged while their owner props gained additive fields (`ToolFileInjected`, `resolveFilePath`), and the frontend platform seed table is unchanged. `settings.section.icon` is live in the published shell (`renderSlot` with a fallback in `dsh-client-ui-settings-general`) but no occupant registers it; the plugin keeps its nav-mark probe for now. The one behavior change that reaches the plugin is Cordis `4.0.6-alpha.2` dispatching `internal/config` as `(fiber, next)` with no receiver (`this` is null) instead of `(raw, next)` bound to the owner fiber: the cross-field route guard now takes the candidate from the continuation, decides ownership by identity, judges presence instead of string-ness (an unevaluated `!!js` half counts), and refuses an unknown dispatch shape loudly; `tests/loader-config.test.ts` drives `fiber.resolveConfig()` — the config editor's pre-write gate — and `scripts/probe-guard-contract.mjs` re-runs the same contract against every matrix host. `Fiber.config` also flipped from the resolved config to raw input (`effectiveConfig` is the activation object), `Fiber.store` became `committed`, and `Impl.fiber` became `Impl.ctx`; the plugin reads none of those at runtime. The loader pin matters as much as Cordis: a tree left on `cordis-plugin-loader 1.0.7-alpha.1` fails inside the test host with `this.entry` on a null receiver, which reads like a plugin bug rather than a dependency mismatch. Residual upstream behavior: the loader's volatile commit swallows a refused candidate (`warn`, reports success) and keeps the rejected raw until the next update; the editor path is gated by `resolveConfig`, and `apply()`'s `assertRoutePair` fails such an entry loudly on restart.
-
-The `0.2.2-rc.1`..`0.2.2-rc.3` line is the peer-floor line (installable `>=0.2.2-rc.3 <0.3.0-0`); the compatibility matrix samples all four `SUPPORTED_HOSTS` above, including the rc.3 peer floor and rc.4. rc.2 makes ordinary appended context nodes visible in the chat transcript (this package's custom injection row was removed in 0.0.14; the host row now carries the injection), moves the `HarnessError` base into the new `@deepseek-ai/dsh-error` package, adds structured tool-error identities/codes in `dsh-tools`, adds batched `Session.append` and the `hoc` slot kind, and ships `src/` inside every package tarball (plus `docs/` in the umbrella CLI package); every symbol this plugin imports is unchanged. rc.3 is a version-only republish for these packages plus one experimental chat-import plugin, so the plugin targets `^0.2.2-rc.3` as its peer floor; `rc.4`/`rc.5` stay installable, and the matrix samples all three lines (`0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.2`). The rc.2 and rc.3 `settings-general` shell differ only in the embedded version string, and the injected client packages have byte-identical `lib/client.js` and `lib/types` between rc.2 and rc.3; the rc.1 client shell predates the rc.2 bundle rewrite and is not covered by that equality claim.
-
-The 0.1.7-rc.2 alignment was additionally smoke-checked by hand against the installed rc.2 tree: `dsh --dump-config` composed the `memcurio` row with `inject: [tools, llm, sessions]` and resolved the new `Config` schema (scope/injectContext/registerTools defaults) in an isolated profile, and a Node boot of that profile served the page with the client row in `__DSH_BOOT__` plus this plugin's `webserver/index-inject` payload (`globalThis.__MEMCURIO_UI__ = { basePath, token }`). The `/memcurio` route answered 403 without the plugin token and 404 (`no-store`) with it in a session-less environment, i.e. mounted and guarded.
+DSH `0.2.2-rc.3` is the lowest sampled host. The host renders appended context messages in the transcript. The plugin owns only the custom guide row. The settings shell and other injected client packages come from the host.
 
 ## 发布流程
 
@@ -373,18 +377,19 @@ The 0.1.7-rc.2 alignment was additionally smoke-checked by hand against the inst
 ```
 ci.yml       push main + tags v* + pull_request + workflow_dispatch
              → bun install --frozen-lockfile → build → typecheck → lint
-             → test (parallel) + test:coverage (floor 90/93) → artifact existence → pack:check
+             → test (RAM) + test:coverage (all 90/93, src + client 92/94) → artifact existence → pack allowlist
              → eval:lexical → eval:retrieval → eval:collect verify → eval:retrieval:v2
              → dist/lib drift → bun pm pack --dry-run
              → npm pack --dry-run → node import + smoke:node (node 22 与 24)
-             → compat matrix (SUPPORTED_HOSTS = 0.2.2-rc.3 + 0.2.2-rc.5 + 0.2.3-alpha.2)
+             ∥ test:durability (disk, production timeouts)
+             ∥ compat matrix (scripts/compat-hosts.ts → SUPPORTED_HOSTS)
 nightly.yml  schedule (03:23 UTC) + workflow_dispatch
              → deterministic R1 eval harness（retrieval-v1 / legacy-retrieval-v1 / extraction-v1；不调模型、无 secret）
              → 真实数据 fixture v2：eval:collect verify（隐私/consent/provenance + 离线 rebuild 一致性）+ retrieval-v2/extraction-v2
              → 与 committed baseline 比较 + manifest 不变量；live-extraction 只手动 dispatch 且需 secrets（趋势，不 gate）
 release.yml  tag v* (tag-push-only) or workflow_dispatch(version) for the gate only
              → tag provenance (annotated tag at GITHUB_SHA) + a green CI run on main for the same commit
-             → same gate (含 test + test:coverage、smoke:node 与 eval:lexical / eval:retrieval / eval:collect verify / eval:retrieval:v2 确定性 eval 链)
+             → same gate (含 test + test:coverage + test:durability、smoke:node 与 eval:lexical / eval:retrieval / eval:collect verify / eval:retrieval:v2 确定性 eval 链)
              → compatibility matrix (--all, sequential)
              → tag/version sanity → notes → pack + sha256
              → refuse-published → GitHub Release (+ tgz/sha256 assets); dispatch never mutates
@@ -409,14 +414,9 @@ outside the automated lane.
 
 ```sh
 bun install --frozen-lockfile
-bun run build && bun run typecheck && bun run lint && bun run test && bun run test:coverage
-bun run pack:check          # rebuild + allowlist + dist reverse check
-bun run smoke:node          # node:sqlite driver + store-gc plan/snapshot subset (needs node on PATH)
-bun run eval:lexical        # deterministic retrieval/safety baseline (v1)
-bun run eval:retrieval      # v1 harness (retrieval/legacy/extraction + baseline)
-bun run eval:retrieval:v2   # real-data fixture v2 (evals/quality/v2)
-bun run eval:collect verify # v2 privacy/consent/provenance + offline rebuild
-bun run verify:workflows    # action pins + release structure
+bun run check:full --profile # includes Node smoke and deterministic evals on the current toolchain
+bun run test:durability     # real filesystem and production lock timeouts
+git diff --exit-code -- dist/ lib/
 bun pm pack --dry-run       # tarball content dry-run
 bun run pack:tgz            # → .smoke/memcurio-dsh-plugin-<version>.tgz (dist + lib/client.js)
 node scripts/release-notes.mjs <version> --out /tmp/release-notes.md   # dated section, else [Unreleased]

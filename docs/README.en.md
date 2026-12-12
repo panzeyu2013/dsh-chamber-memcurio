@@ -10,7 +10,7 @@ English · [简体中文](../README.md)
 
 **No extra model credentials, no background daemon, no vector database** — model access runs exclusively over the harness's own `ctx.llm` route. The engine core has zero runtime dependencies (`node:sqlite`); the only runtime dependency is the schemastery schema library used by the config surface.
 
-> Status: developer preview (v0.0.17, not on a registry yet; install from the checksummed Release tarball). The automatic memory loop is usable; crash recovery (forward/rollback of half-applied generations, conflict parking/resolution, a degraded read face), operator restore (`state/history` → `MEMORY.md`/`memory_summary.md`), two-phase pruning (outbox → `state/pruned` archive → ledger, with a citation keep-set) and capacity gates (soft/hard ceilings, `blocked(capacity)`, deferred notes) are available; this release adds schema v12 (a `MEMORY.md` block mirror with `pinned:` source protection and ad-hoc note provenance/revoke/compaction), an optional FTS5 retrieval backend (`searchBackend`, default `lexical`) and a hash-chained `state/security` ledger; quarantining/restoring/purging orphan stores (on by default: empty 3h / orphan 12h / trash 7d; set 0 to disable) is available; the visual memory workbench is the next milestone — see [todo.md](todo.md).
+> Status: developer preview (v0.0.18, not on a registry yet; install from the checksummed Release tarball). The automatic memory loop is usable; crash recovery (forward/rollback of half-applied generations, conflict parking/resolution, a degraded read face), operator restore (`state/history` → `MEMORY.md`/`memory_summary.md`), two-phase pruning (outbox → `state/pruned` archive → ledger, with a citation keep-set) and capacity gates (soft/hard ceilings, `blocked(capacity)`, deferred notes) are available; this release adds schema v12 (a `MEMORY.md` block mirror with `pinned:` source protection and ad-hoc note provenance/revoke/compaction), an optional FTS5 retrieval backend (`searchBackend`, default `lexical`) and a hash-chained `state/security` ledger; quarantining/restoring/purging orphan stores (on by default: empty 3h / orphan 12h / trash 7d; set 0 to disable) is available; the visual memory workbench is the next milestone — see [todo.md](todo.md).
 
 ## Why memcurio
 
@@ -66,11 +66,13 @@ Full detail: [architecture.md](architecture.md); behavior contract: [contract.md
 
 ## Quick start
 
-Requires node >= 22.13 (`node:sqlite`, no flag) and a working DSH profile. That floor is the plugin's own; the DSH `0.2.2` line itself requires Node >= 24.9 (`0.2.1-rc.x` does not), so the host's requirement wins. The package is not on a registry yet: install the Release tarball directly:
+Version 0.0.18 targets DSH `0.3.0-alpha.1` and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-alpha.1 require `^24.22.3 || >=26.13.1`.
+
+Install the release tarball below and restart the instance. Existing v12 memory stores require no migration.
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.17/memcurio-dsh-plugin-0.0.17.tgz
+  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 Building from source (development):
@@ -79,8 +81,8 @@ Building from source (development):
 git clone https://github.com/panzeyu2013/memcurio && cd memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js (artifacts committed; CI guards drift)
-bun pm pack            # → memcurio-dsh-plugin-0.0.17.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.17.tgz
+bun pm pack            # → memcurio-dsh-plugin-0.0.18.tgz
+dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 `cordis.patch.yml` inserts the plugin into the profile automatically with defaults `scope: workspace` / `injectContext: true` / `registerTools: true`; do not hand-edit the config.
@@ -142,8 +144,13 @@ The DSH ecosystem already has other memory plugins, and the wider community has 
 The dev toolchain runs on bun 1.3.14 (pinned to match CI); the shipped runtime is node (a CI node smoke imports the plugin entry).
 
 ```bash
-bun run test          # full suite (parallel, isolated by file; ~9s on 28 cores, machine-dependent)
-bun run test:coverage # CI gate: serial + coverage floors (90% functions / 93% lines)
+bun run test            # parallel file isolation on a RAM volume by default
+bun run test:coverage   # serial coverage for all files and for src + client
+bun run test:disk       # full fast suite on the regular filesystem
+bun run test:durability # disk tests with production lock timeouts
+bun run check:static    # workflows, typecheck and lint
+bun run check:tests     # parallel suite and serial coverage
+bun run check:full      # static checks, build, tests, pack checks, Node smoke and offline evals
 bun run test:serial   # single-process isolation (debugging)
 bun run smoke:node    # real node:sqlite exercise (node >= 22.13, node on PATH)
 bun run typecheck     # src / tests / scripts / client
@@ -157,7 +164,7 @@ bun run eval:collect verify # v2 fixture privacy/consent/provenance + offline re
 bun run verify:workflows    # CI action-pin and release-structure checks
 ```
 
-See [../CONTRIBUTING.md](../CONTRIBUTING.md) for design principles, code style, testing and commit conventions.
+Use `bun run test --profile` for timings and JUnit reports. See [../CONTRIBUTING.md](../CONTRIBUTING.md) for design principles, code style, testing and commit conventions.
 
 ## License
 

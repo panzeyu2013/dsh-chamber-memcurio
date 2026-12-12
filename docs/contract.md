@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS memory_block_sources(
 CREATE INDEX IF NOT EXISTS idx_memory_block_sources_artifact ON memory_block_sources(artifact_filename);
 CREATE INDEX IF NOT EXISTS idx_memory_blocks_live ON memory_blocks(deleted_at, stale);
 CREATE INDEX IF NOT EXISTS idx_ad_hoc_notes_revoked ON ad_hoc_notes(revoked_at);
+-- 仅在 SQLite 注册了 fts5 模块时创建。缺少该模块时保留词法检索，后续在支持 FTS5 的运行时打开会自动补建。
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
   rel UNINDEXED,
   line UNINDEXED,
@@ -1083,9 +1084,9 @@ export function readLenientLineWindow(root, rel, opts): { lines; totalLines; tru
 
 ```ts
 export function renderMemoryContext(root: string, budgetTokens?: number): string
-  // 读 memory_summary.md（lenient 读：>1MiB 取 head+tail）→ 先按 token 预算 truncateMiddle 中间截断（保头尾）
-  // → 只对实际注入的窗口文本做 sanitize 过滤与 redact（默认 2500 token）：窗口内命中 → 整块占位提示并 audit
-  // warn.promptware；被截掉的中间段不会到达模型，其中的 promptware 不阻塞注入；若无 summary：返回空串（不注入占位符）。
+  // 读取 memory_summary.md（超过 1 MiB 时只读头尾），先对读入的文本做 redactSecrets，避免预算截断留下密钥片段。
+  // 按 token 预算（默认 2500）保留头尾，仅对送入模型的窗口做提示注入检查。命中时用占位提示替换整块并记录
+  // warn.promptware。被截去的中段不参与提示注入检查。摘要为空时不注入。
   // recovery pending → 返回空串并审计（绝不注入半应用 generation 的混合内容）；该降级空注入不写注入指纹，
   // 恢复清除 marker 后下一步会重新注入（R2-P1）。
 export function renderStaticContext(root: string, budgetTokens?: number): string
@@ -1207,7 +1208,7 @@ export class MemcurioAdapter {
 - 组装上下文解析：`sessionIdOfAssembly` 依次读 `context.session`（0.2.3 起宿主单列字段）、`context.agent`、`context.scope`，取第一个可用的会话 id；旧宿主形态保持可用。
 - 增量系统消息：0.2.3 起 `system/message` 可只携带章节更新（`source.sections` + `contentIndex`，含 `reset`/`complete`/`retired`），浏览器侧的指南行按 `source.sections` 累计自己的章节：本消息带该 section 则替换、仅涉及其它来源则继承上一状态（并标 unchanged，不重复成行）、retired 或 reset 缺失则撤回；无 `source.sections` 的旧式整段消息仍按整段文本扫描。
 - 注入（对齐 codex）：只做上下文窗口快照——`agent/pre-step` 仅在窗口未注入时发一份摘要区块（2500 token 预算，超预算中间截断保头尾；区块用 per-injection nonce 定界并带 data-only 警告，正文无法提前闭合），会话首轮、空库 INIT 摘要落地后的第一步与 `compaction/end` 之后各一次（`staticInjected` 闩只由非空注入置位，空库不闩，避免指南先于摘要出现）；不做每轮检索注入。证据只认 `source.kind === "user"` 与 assistant，`subagent-settled` / `agent-message` / `goal` / `memcurio` 等机器消息不进用户证据（防回注 feed-back）；本插件注入消息的 source kind 为合并声明的 `memcurio`，旧日志的 `plugin` kind 仍被识别；
-- 模型通道：`ctx.llm` 路由封装为 LlmChannel（name="dsh"；优先 config.provider/model 固定，否则跟随会话自身路由——按日志顺序取最后一个路由事件：`model/selection`（下一次请求将使用的选择）或最近一次已应用的 `request/header`；`AgentOptions` 只在此前两者都缺失时作种子，避免部署默认 `deepseek-official` 覆盖会话实际使用的模型）；封装无自有墙钟（宿主 idle watchdog 负责卡死检测），带 2 次传输层重试（仅瞬态 5xx/timeout，abort 不重试），失败经 `failure.code`/`signal.reason` 归一为 WorkerAborted/Timeout/ProviderError；抽取通道透传会话 abort，Phase 2 另用 store 级 `consolidateChannel`（插件生命周期 abort）；无路由/未配置 → LlmExtractProvider unconfigured → durable job 进 blocked（不计 attempts，配置恢复后重新激活）；无可用通道（或结构性无 agent）时整合用 Rule（见 engine.maybeConsolidate）；
+- 模型通道：`ctx.llm` 路由封装为 LlmChannel（name="dsh"；优先 config.provider/model 固定，否则跟随会话自身路由——按日志顺序取最后一个路由事件：`model/selection`（下一次请求将使用的选择）或最近一次已应用的 `request/header`；两者都缺失时优先读取 `agent/pre-step` 的 `modelSelection`，再用 `AgentOptions` 作种子，避免部署默认 `deepseek-official` 覆盖会话实际使用的模型）；封装无自有墙钟（宿主 idle watchdog 负责卡死检测），带 2 次传输层重试（仅瞬态 5xx/timeout，abort 不重试），失败经 `failure.code`/`signal.reason` 归一为 WorkerAborted/Timeout/ProviderError；抽取通道透传会话 abort，Phase 2 另用 store 级 `consolidateChannel`（插件生命周期 abort）；无路由/未配置 → LlmExtractProvider unconfigured → durable job 进 blocked（不计 attempts，配置恢复后重新激活）；无可用通道（或结构性无 agent）时整合用 Rule（见 engine.maybeConsolidate）；
 - 写审批（A10）：`memory_remember` 的 remember 是加法写、forget/update 是破坏性写；策略表 `writeApprovalVerdict`（纯函数，`tests/plugin-approval.test.ts` 钉住）：
   mode `off` → 加法写自审放行、破坏性写 fail closed；无审批通道/会话策略 `never`/子会话 → 加法写放行、破坏性写 fail closed；
   `once-per-window`（默认）下窗口拒绝对所有写生效，窗口授权只对「同一 kind 的重复请求」复用；宿主审批经可选 approval 服务
@@ -1222,12 +1223,17 @@ export class MemcurioAdapter {
 
 ## 测试契约
 
-运行方式（仓库根目录）：
-- `bun run test` = `bun test --parallel`：每个文件独立全局对象，并按 CPU 起多 worker。默认入口。
-- `bun run test:serial` = `bun test --isolate`：单进程串行隔离，排障/对比覆盖率时用。
-- `bun run test:coverage`：串行运行全套并强制覆盖率下限（函数 90% / 行 93%，见 `scripts/check-coverage.ts`）。并行 worker 的覆盖率聚合会低报，因此门禁固定串行。CI 与发布门跑的都是这条命令（比并行慢数倍，预留时长按它算）。
-- `bun run test:shared` = `bun test`：所有文件共享一个进程与全局，比默认入口慢数倍且不隔离；只用于复现「单文件在原环境下的行为」，不要当作快速反馈入口。
-- `bun run smoke:node` = `node scripts/smoke-node-sqlite.mjs`：在 node 上真实打开/建表/写入/读取（node >= 22.13），需要 node 在 PATH 上；另跑 store-gc plan（orphan store 的 `workdir-missing` 候选、只读预览）与 workbench `buildSnapshot`（manual 条目、静态注入预览、receipts 数组）子集；模块加载失败即 exit 1 并打印原因，不静默跳过。
+仓库的 `bun run test`、`test:*`、`smoke:node` 和 `check:*` 共用测试入口。每次运行都创建私有临时目录，把 `TMPDIR`、`TMP`、`TEMP` 和 Node 编译缓存传给子进程，结束后清理。内存盘保留真实 SQLite 文件、锁、跨进程共享和原子重命名。直接运行 `bun test` 会绕过这层管理。
+
+- 默认 `DSH_TEST_STORAGE=auto`。Linux 使用 `/dev/shm`，默认路径不可用时告警并使用系统临时目录。显式设置 `DSH_TEST_RAM_DIR` 时必须指向可写的 tmpfs。macOS 通过系统工具创建私有 APFS 内存盘，默认 256 MiB，可用 `DSH_TEST_RAM_MIB` 调整，设备校验或挂载失败即停止。CI 主测试强制使用 `ram`，本地可传 `--ram` 或 `--disk`。
+- `bun run test` 按文件并行隔离，默认并发数取可用 CPU 数和 8 的较小值，可用 `DSH_TEST_JOBS` 或 `--jobs 4` 调整。选跑示例为 `bun run test tests/transaction.test.ts -t 'live holder'`。
+- `bun run test --list` 列出测试清单。`--shard 1/4` 按相对路径的 SHA-256 固定分片，序号从 1 开始，最多 16 片。并行、串行和磁盘模式支持分片。完整测试和分片会校验 JUnit 是否包含每个计划文件。
+- `bun run test:serial` 在一个进程中串行隔离各文件。`bun run test:shared` 共享全局对象，用于排查测试间污染。
+- `bun run test:disk` 把快速全套放在普通文件系统上。`bun run test:durability` 在磁盘上专项复测 SQLite、迁移、崩溃恢复、清除、账本和文件锁，保留生产锁等待时间。快速套件只缩短读取时的诊断写入超时，并用可控时钟验证账本锁重试。
+- `bun run test:coverage` 固定串行隔离运行全套，避免并行聚合低报。全表函数和行下限分别为 90% 和 93%。`src/` 与 `client/` 的 LCOV 命中数按总量合并，函数和行下限分别为 92% 和 94%，漏报可执行模块会失败。覆盖率不接受筛选和分片。
+- `bun run check:static` 检查工作流、类型和 lint。`bun run check:tests` 依次跑并行全套和覆盖率。`bun run check:full` 还会构建、校验打包内容、运行当前 Node 冒烟和离线评估。磁盘耐久性和多版本宿主矩阵单独执行。
+- 传入 `--profile` 在 `.scratch/test-profiles/` 下为本次运行保留 `timings.json`、测试阶段的 JUnit XML 和覆盖率阶段的 `lcov.info`。报告的 `timings` 是各阶段实际耗时，`testTimeMs` 按文件累加测试用例耗时，单位均为毫秒。并行执行时不能把各文件耗时相加当作实际耗时。
+- `bun run smoke:node` 在测试临时目录中调用 `node scripts/smoke-node-sqlite.mjs`，真实打开/建表/写入/读取（node >= 22.13），需要 node 在 PATH 上；另跑 store-gc plan（orphan store 的 `workdir-missing` 候选、只读预览）与 workbench `buildSnapshot`（manual 条目、静态注入预览、receipts 数组）子集；模块加载失败即 exit 1 并打印原因，不静默跳过。
 - 全局状态约定：替换 `globalThis`（DOM/fetch）或 `process.env` 的测试必须恢复；浏览器侧统一用 `tests/support/dom.ts` 的 `installDom()` + `afterAll(restore)`，时区用 `tests/support/clock.ts` 的 `withTimeZone()`（bun 会缓存已解析的时区，把 `TZ` 设回 undefined 不会复原）。需要固定 store root 的 core 测试用 `MEMCURIO_ROOT` 指向临时目录并在 afterEach 恢复。
 
 分层与文件：
@@ -1236,7 +1242,7 @@ export class MemcurioAdapter {
 - 跨进程：sqlite-open-busy.test.ts（双进程同 store 的打开/写入回归，ready/go 握手保证并发）；transaction.test.ts（文件锁/原子写的跨进程语义）。
 - services：services.test.ts（含 services/memory.search 与 inject.simulate 的 backend 透传：默认 lexical、显式 fts5 真正建索引、fallback 审计）、snapshot.test.ts、projector.test.ts、write-path.test.ts（host/client 过滤器一致性 + 精确写动作集合）。
 - client：client-settings.test.ts（controller）、client-settings-form.test.ts（staged form；含 searchBackend lexical/fts5 往返）、client-settings-panel.test.ts（真实 react-dom 面板 + 已构建 bundle）、client-settings-renderer.test.ts（真实 renderer slot）、client-nav-mark.test.ts、client-toast.test.ts、client-ui-core.test.ts（model/wire/transport）、client-ui-components.test.ts（组件渲染）、client-ui-boot.test.ts（chamber 逐 entry boot payload：index 解析/按 entry 缓存/403 失效；settings inventory 的 `unavailable` 与可重试 `error`）、client-workspaces.test.ts、client-workspace-panel.test.ts、guide-row.test.ts。
-- 门禁/仓库（tests/gates）：bundle-drift.test.ts（已构建 bundle 漂移）、compat-matrix.test.ts（ci.yml 矩阵）、lock-closure.test.ts（bun.lock 闭包：dsh 单版本与 Cordis 生态）、release-integrity.test.ts（pack allowlist 与 release 拒绝规则）；eval-harness.test.ts（确定性 eval harness 的指标/门禁，见 evals/quality/v1/README.md；另钉默认与显式 `--backend lexical` 报告归一后逐键相等——忽略 command/timings/latency）、eval-collect.test.ts（v2 collector：隐私扫描覆盖 sessions/gold/manifest/README/baselines 与 workspace.json 的整个对象（每条 doc 的 content 置空，未知字段 fail-closed），README/baseline 注入失败必须 exit 1 且点名对应 target；Windows 家目录路径大小写不敏感/正斜杠/无盘符，9/9 组合（小写反斜杠、大写正斜杠、无盘符 `\Users\`、JSON 双转义）分布在 sessions/selection.json、workspace content 与 workspace metadata 三面；consent/provenance、离线 rebuild 逐字节一致、v2 fixture 的 manifest 不变量与 baseline、pinned/stale 块标志与 gold line 重钉、重复行豁免只认两条规范 flag 行、per-query 声明的 lineStatusNote 往返（gold.note 为兼容别名））；eval-retrieval 的 fixture 校验还钉 gold line 状态策略（line-exclusive 下同一 line 不能既 current 又 stale，per-query 需 manifest 显式提供 `gold.lineStatusNote`（`gold.note` 为兼容别名）），以及 `--backend fts5` 的 v2/legacy suite 证据与 fallback 负控。
+- 门禁/仓库（tests/gates）：test-flow.test.ts（清单、分片、工作目录、失败清理和覆盖率统计）、bundle-drift.test.ts（已构建 bundle 漂移）、compat-matrix.test.ts（ci.yml 矩阵）、lock-closure.test.ts（bun.lock 闭包：dsh 单版本与 Cordis 生态）、release-integrity.test.ts（pack allowlist 与 release 拒绝规则）；eval-harness.test.ts（确定性 eval harness 的指标/门禁，见 evals/quality/v1/README.md；另钉默认与显式 `--backend lexical` 报告归一后逐键相等——忽略 command/timings/latency）、eval-collect.test.ts（v2 collector：隐私扫描覆盖 sessions/gold/manifest/README/baselines 与 workspace.json 的整个对象（每条 doc 的 content 置空，未知字段 fail-closed），README/baseline 注入失败必须 exit 1 且点名对应 target；Windows 家目录路径大小写不敏感/正斜杠/无盘符，9/9 组合（小写反斜杠、大写正斜杠、无盘符 `\Users\`、JSON 双转义）分布在 sessions/selection.json、workspace content 与 workspace metadata 三面；consent/provenance、离线 rebuild 逐字节一致、v2 fixture 的 manifest 不变量与 baseline、pinned/stale 块标志与 gold line 重钉、重复行豁免只认两条规范 flag 行、per-query 声明的 lineStatusNote 往返（gold.note 为兼容别名））；eval-retrieval 的 fixture 校验还钉 gold line 状态策略（line-exclusive 下同一 line 不能既 current 又 stale，per-query 需 manifest 显式提供 `gold.lineStatusNote`（`gold.note` 为兼容别名）），以及 `--backend fts5` 的 v2/legacy suite 证据与 fallback 负控。
 - Node 运行时：bun 测试永远走 bun:sqlite；`bun run smoke:node` 在 CI 的 node 22 与 node 24 上都执行真实的打开/建表/写入/读取，并跑两个 node 进程对同一 store 的打开/写入竞态（ready/go 握手），覆盖 node:sqlite 驱动的跨进程 bootstrap/retry；同一脚本还跑 store-gc plan 与 `buildSnapshot` 子集，模块不可加载即失败（无静默 skip）。
 - support（测试专用，不被发布代码引用）：host.ts（生产同构 host + executeOne）、settings-fake.ts（Host 写入语义，由 settings-host-contract.test.ts 钉住）、settings-port.ts（统一 fake port）、consolidate-fixtures.ts（scripted native channel + 回合渲染）、temp.ts（临时根注册表）、dom.ts（jsdom + 全局恢复）、async.ts（waitFor/sleep）、clock.ts（daysAgo/withTimeZone）、adhoc-writer-process.ts（跨进程 ad-hoc writer 子进程，ready/go 握手）。
 
