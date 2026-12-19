@@ -21,6 +21,11 @@ export interface RolloutSnapshot {
 }
 export type EvidenceKind = "user" | "assistant" | "tool" | "summary" | "event";
 export interface EvidenceInput {
+    /** Signals from bounding an oversized host message before queueing it. */
+    capture?: {
+        redacted: boolean;
+        injectionDetected: boolean;
+    };
     kind: EvidenceKind;
     text?: string;
     name?: string;
@@ -45,6 +50,13 @@ export interface EvidenceSnapshot {
  * flagged for the model-facing prompt, and the content hash excludes volatile
  * timestamps so duplicate idle events are idempotent. */
 export declare function createEvidenceSnapshot(inputs: readonly EvidenceInput[]): EvidenceSnapshot;
+/** Redact before splitting a long message so a boundary cannot leak
+ * a secret fragment. Preserve the closing instruction as well as the topic. */
+export declare function captureMessage(kind: EvidenceKind, text?: string): EvidenceInput;
+/** Select before truncation. The newest user turn, summary, assistant reply
+ * and tool result get first claim on space. Round-robin the remaining recent
+ * evidence by kind and restore the supplied order before hashing. */
+export declare function checkpointEvidence(inputs: readonly EvidenceInput[]): EvidenceSnapshot;
 export interface Stage1Output {
     rolloutKey: string;
     rawMemory: string;

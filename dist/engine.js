@@ -1,3 +1,4 @@
+import { safeNoteText } from "./core/adhoc.js";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_MAX_INJECT_TOKENS, fitContext, memorySummaryViolation } from "./core/budget.js";
 import { ConsolidationSummaryError } from "./core/consolidate.js";
@@ -7,7 +8,7 @@ import { pipelineConfig } from "./core/config.js";
 import { ADHOC_GROUP, ConsolidationContentionError, currentMemoryKeepSet, drainPruneOutbox, LlmLoopConsolidateProvider, recoverWorkspaceState, RuleConsolidateProvider, runConsolidation, WORKSPACE_WRITE_LEASE_KEY, WORKSPACE_WRITE_LEASE_MS, WorkspaceOversizedError } from "./core/consolidate.js";
 import { CAPACITY_BACKOFF_MS, CapacityError, MEMORY_HARD_BYTES, memoryBlocksToken, parseMemoryBlocks } from "./core/capacity.js";
 import { Index, isPendingNote } from "./core/db.js";
-import { createEvidenceSnapshot, enqueueExtractionJob, LlmExtractProvider, policyRepairAuditor, processExtractionQueue, ProviderNotConfiguredError, stageSession } from "./core/extract.js";
+import { captureMessage, checkpointEvidence, enqueueExtractionJob, LlmExtractProvider, policyRepairAuditor, processExtractionQueue, ProviderNotConfiguredError, stageSession } from "./core/extract.js";
 import { renderHitBlock, renderStaticContext } from "./core/inject.js";
 import { readLenientText } from "./core/lenient.js";
 import { StateLayoutError, assertStateLayout, memoryWorkspace, rootDir as coreRoot, ensureLayout, indexDb } from "./core/paths.js";
@@ -38,7 +39,6 @@ function pathIsInside(target, base) {
 /** Bounds on per-session in-memory tracking. */
 const MAX_SEEN_PARTS = 4_096;
 const MAX_MESSAGE_ROLES = 4_096;
-const MAX_MESSAGE_TEXT_CHARS = 4_000;
 const MAX_TRACKED_TOOLS = 256;
 const MAX_TRACKED_FILES = 256;
 const MAX_SUMMARY_CHARS = 4000;
@@ -360,6 +360,7 @@ export class MemcurioAdapter {
             toolUsage: new Map(),
             touchedFiles: new Set(),
             compacted: false,
+            sequence: 0,
             evidence: [],
             messageEvidence: new Map(),
             messageRoles: new Map(),
@@ -401,7 +402,7 @@ export class MemcurioAdapter {
         const kind = details?.kind ?? (messageId ? s.messageRoles.get(messageId) : undefined) ?? "event";
         s.messageEvidence.set(partId, {
             messageId,
-            item: { kind, text: details?.text?.slice(0, MAX_MESSAGE_TEXT_CHARS) },
+            item: { ...captureMessage(kind, details?.text), sequence: ++s.sequence },
         });
         if (s.messageEvidence.size > MAX_SEEN_PARTS) {
             const first = s.messageEvidence.keys().next().value;
@@ -476,7 +477,7 @@ export class MemcurioAdapter {
             }
             s.messageEvidence.set(item.partId, {
                 messageId: item.messageId,
-                item: { kind: item.kind, text: item.text?.slice(0, MAX_MESSAGE_TEXT_CHARS) },
+                item: { ...captureMessage(item.kind, item.text), sequence: ++s.sequence },
             });
             if (item.messageId) {
                 if (!s.messageRoles.has(item.messageId) && s.messageRoles.size >= MAX_MESSAGE_ROLES) {
@@ -957,7 +958,7 @@ export class MemcurioAdapter {
                 }
                 const items = evidenceFor ? await evidenceFor(row.session_id) : undefined;
                 const evidence = items?.length
-                    ? createEvidenceSnapshot(items.map((item) => ({ kind: item.kind, text: item.text })))
+                    ? checkpointEvidence(items.map((item) => captureMessage(item.kind, item.text)))
                     : undefined;
                 const snapshot = {
                     sessionId: row.session_id,
@@ -1690,7 +1691,14 @@ export class MemcurioAdapter {
             const idx2 = await Index.create(indexDb(root));
             let work = false;
             try {
-                work = idx2.noteList().some(actionableNote);
+                work = idx2.noteList().some((note) => {
+                    if (actionableNote(note))
+                        return true;
+                    if (!note.applied || note.revokedAt !== null || !actionableNote({ ...note, applied: false }))
+                        return false;
+                    const current = safeNoteText(root, note.filename);
+                    return current !== undefined && current !== note.content;
+                });
                 if (!work) {
                     const rows = idx2.stageList();
                     work = rows.some((r) => r.status === "pending" && !r.selectedForPhase2);
@@ -2127,8 +2135,8 @@ export class MemcurioAdapter {
             return;
         }
         state.evidence.push({
-            kind: item.kind,
-            text: item.text?.slice(0, MAX_MESSAGE_TEXT_CHARS),
+            ...captureMessage(item.kind, item.text),
+            sequence: ++state.sequence,
             name: item.name?.slice(0, 500),
             path: item.path?.slice(0, 2_000),
         });
@@ -2148,10 +2156,10 @@ export class MemcurioAdapter {
             files: [...state.touchedFiles].slice(0, 10),
             startedAt: state.startedAt,
             endedAt: new Date().toISOString(),
-            evidence: createEvidenceSnapshot([
+            evidence: checkpointEvidence([
                 ...state.evidence,
                 ...[...state.messageEvidence.values()].map((record) => record.item),
-            ]),
+            ].sort((a, b) => a.sequence - b.sequence)),
         };
     }
     async enqueueSnapshot(snapshot, sourceEvent) {

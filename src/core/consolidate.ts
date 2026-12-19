@@ -1,3 +1,7 @@
+import { planRevisions, projectEvidence, retiredLines } from "./memory-lifecycle.js";
+import { Phase2Review, reviewBatch } from "./phase2-review.js";
+import type { PageReceipt } from "./phase2-review.js";
+import { candidateInputs, notesCurrent, publishedInputs, settleNotes, stageRevision, workspaceRevision } from "./consolidation-inputs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
@@ -44,11 +48,9 @@ import {
   assertWorkspaceRel,
   deleteRolloutSummary,
   diffWorkspace,
-  listAdHocNoteFiles,
   listWorkspaceFiles,
   loadBaseline,
   MAX_WORKSPACE_FILE_BYTES,
-  readAdHocNoteFile,
   readWorkspaceText,
   readWorkspaceTextForSnapshot,
   rolloutSlugs,
@@ -327,6 +329,7 @@ export interface StageSelection {
 
 export interface ConsolidatePlan {
   selected: StageSelection[];
+  pendingRollouts?: string[];
   pruned: Array<{ rolloutKey: string; rolloutSlug: string; artifactId: string; artifactFilename: string }>;
   /** Rows that fell outside the selection window but are CITED by the current
    *  handbook: their artifact files are kept and their rows stay pending (A3).
@@ -483,14 +486,17 @@ function lastProjectedRolloutKey(root: string): string | undefined {
 export async function planConsolidation(
   root: string,
   cfg?: Partial<PipelineConfig>,
-  opts?: { adopt?: boolean; settle?: boolean },
+  opts?: { adopt?: boolean; settle?: boolean; reviewBytes?: number },
 ): Promise<ConsolidatePlan> {
   const config = { ...DEFAULT_PIPELINE_CONFIG, ...cfg };
   const idx = await Index.create(indexDb(root));
   let plan: ConsolidatePlan;
   try {
-    const rows = idx.stageSelectRows({ maxUnusedDays: config.maxUnusedDays, maxInputs: config.maxInputs });
+    const candidates = idx.stageSelectRows({ maxUnusedDays: config.maxUnusedDays, maxInputs: config.maxInputs });
+    const rows = opts?.reviewBytes === undefined ? candidates : reviewBatch(candidates, opts.reviewBytes);
+    const allRows = idx.stageList();
     const outside = idx.stageOutsideWindow(config.maxUnusedDays);
+    const expired = new Set(outside.map((row) => row.rolloutKey));
     // A3 keep-set stage 1: a rollout summary cited by the current handbook is
     // load-bearing evidence. Its row must not enter the prune set here, or the
     // plan artifact sync would delete the summary file BEFORE the provider can
@@ -512,8 +518,8 @@ export async function planConsolidation(
     // its row merely fell out of this batch would make the next batch re-add
     // it (and remove MEMORY.md blocks with live evidence along the way), so
     // only rows that actually leave the window or get deleted lose their file.
-    const activeRows = idx.stageList().filter(
-      (r) => r.status !== "deleted" && !outside.some((o) => o.rolloutKey === r.rolloutKey),
+    const activeRows = allRows.filter(
+      (r) => r.status !== "deleted" && !expired.has(r.rolloutKey),
     );
 
     const artifacts: Record<string, string> = {};
@@ -527,7 +533,15 @@ export async function planConsolidation(
     // generation sync materializes every rollout summary that is not in
     // artifacts as a deletion, so omitting a cited row here would still delete
     // its file even though the prune list excluded it (A3).
+    const included = new Set(projection.included);
     for (const r of [...activeRows, ...keptReferenced]) {
+      if (r.status === "pending" && !included.has(r.rolloutKey)) {
+        // Preserve the last publication while this revision waits its turn.
+        const rel = "rollout_summaries/" + r.artifactFilename;
+        const previous = readWorkspaceText(root, rel);
+        if (previous) artifacts[rel] = previous;
+        continue;
+      }
       const body = r.rolloutSummary.trim();
       // Cap the summary file at the workspace limit: the read path throws on
       // oversized files, so an uncapped render would wedge every consumer
@@ -537,6 +551,10 @@ export async function planConsolidation(
         : "";
     }
 
+    const retired = retiredLines(idx);
+    for (const [rel, content] of Object.entries(artifacts)) {
+      artifacts[rel] = projectEvidence(retired, rel, content);
+    }
     const baseline = loadBaseline(root);
     // Docs owned by the consolidator stay as-is on disk; rollout summaries
     // become deletions only when their stage-1 row is actually gone (pruned
@@ -546,7 +564,7 @@ export async function planConsolidation(
     // rule provider drop MEMORY.md blocks that still have live evidence.
     const prunedFilenames = new Set(pruned.map((r) => r.artifactFilename));
     const deletedFilenames = new Set(
-      idx.stageList().filter((r) => r.status === "deleted").map((r) => r.artifactFilename),
+      allRows.filter((r) => r.status === "deleted").map((r) => r.artifactFilename),
     );
     // A2: the rels whose physical deletion the commit must stage in the prune
     // outbox. The artifact sync and the commit generation keep these files on
@@ -571,7 +589,7 @@ export async function planConsolidation(
     // that still exists is preserved; a dangling citation (file already gone)
     // keeps cleaning up as before.
     const artifactRowFilenames = new Set([...activeRows, ...keptReferenced].map((r) => r.artifactFilename));
-    const rowFilenames = new Set(idx.stageList().map((r) => r.artifactFilename));
+    const rowFilenames = new Set(allRows.map((r) => r.artifactFilename));
     for (const name of citedFilenames) {
       if (artifactRowFilenames.has(name) || rowFilenames.has(name)) {
         continue;
@@ -626,7 +644,6 @@ export async function planConsolidation(
     // marking a cap-dropped row integrated while its raw memory never reached
     // the provider would exclude it from later batches as a retained row.
     // Dropped rows stay pending and lead the next rotated render.
-    const included = new Set(projection.included);
     const selected = rows
       .filter((r) => included.has(r.rolloutKey))
       .map((r) => ({
@@ -675,6 +692,7 @@ export async function planConsolidation(
     }
     plan = {
       selected,
+      pendingRollouts: rows.filter((r) => r.status === "pending" && included.has(r.rolloutKey)).map((r) => r.artifactFilename),
       pruned: pruned.map((r) => ({
         rolloutKey: r.rolloutKey,
         rolloutSlug: r.rolloutSlug,
@@ -690,7 +708,8 @@ export async function planConsolidation(
       notes,
       diff,
       preview: previewLines.join("\n"),
-      changed: diff.length > 0 || notes.length > 0,
+      changed: diff.length > 0 || notes.length > 0 || pruned.length > 0 ||
+        rows.some((r) => r.status === "pending" && included.has(r.rolloutKey)),
       prunedArtifactRels: keepSet.degraded ? [] : [...prunedArtifactSet].sort(),
       keepSetDegraded: keepSet.degraded,
     };
@@ -700,18 +719,8 @@ export async function planConsolidation(
   return plan;
 }
 
-/** Apply the artifact part of a plan to disk (raw_memories.md, rollout
- *  summaries, deletions). Docs (MEMORY.md / memory_summary.md) are owned by
- *  the consolidator and applied later via validateEdits.
- *  Codex parity (sync_workspace_inputs): phase 2 runs against the real
- *  workspace files, and the baseline advances only when the consolidation
- *  commit succeeds — a failed provider leaves the inputs in place for the
- *  retry instead of dropping the workspace diff that drives it.
- *  Concurrency semantics: must only be invoked while holding
- *  WORKSPACE_WRITE_LEASE_KEY (every engine caller —
- *  does); it shares the generation-protocol stage with runConsolidation and
- *  purgeRollout, so a caller that skips the lease interleaves writes with an
- *  active consolidation. */
+/** Explicit artifact repair under WORKSPACE_WRITE_LEASE_KEY. Ordinary
+ * consolidation stages updates in memory and publishes one generation. */
 export function syncArtifacts(
   root: string,
   plan: ConsolidatePlan,
@@ -780,6 +789,12 @@ export function ownerDeadRecoveryOptions(
 // ------------------------------------------------------------ providers
 
 export interface ConsolidateInput {
+  /** Artifact filenames requiring review in this transaction. */
+  pendingRollouts?: string[];
+  /** Exact ad-hoc bullet to replace when the deterministic writer owns it. */
+  previousNotes?: Record<string, string>;
+  /** Used only by the deterministic writer to identify untouched generated sections. */
+  previousRaw?: string;
   workspace: Record<string, string>;
   diff: WorkspaceDiff[];
   notes: Array<{ kind: string; filename: string; content: string }>;
@@ -811,6 +826,7 @@ export interface ConsolidateResult {
   /** Note files the provider actually incorporated. Notes omitted here stay
    * pending so a provider cannot acknowledge work it ignored. */
   consumedNoteFilenames?: string[];
+  skippedRollouts?: string[];
   /** Remember notes the deterministic writer could not fit under the ad hoc
    *  capacity ceiling. They stay pending and the engine surfaces the deferral
    *  instead of blocking the whole store (A12/A13 fail-soft, review R1T-4). */
@@ -852,7 +868,11 @@ export class RuleConsolidateProvider implements ConsolidateProvider {
     const rawDiff = input.diff.find((d) => d.rel === "raw_memories.md");
     if (rawDiff) {
       const added = rawDiff.hunks.filter((h) => h.kind === "add").map((h) => h.text);
-      const blocks = splitRawBlocks(added);
+      const pending = input.pendingRollouts ? new Set(input.pendingRollouts) : undefined;
+      const blocks = pending
+        ? splitRawBlocks((workspace["raw_memories.md"] ?? "").split("\n")).filter((block) => block.slug && pending.has(block.slug))
+        : splitRawBlocks(added);
+      const priorBlocks = new Map(splitRawBlocks((input.previousRaw ?? "").split("\n")).map((block) => [block.slug, block]));
       for (const block of blocks) {
         const groupHeader = `# Task Group: ${block.taskGroup}`;
         // A block without a rollout summary citation must never enter
@@ -865,14 +885,18 @@ export class RuleConsolidateProvider implements ConsolidateProvider {
           continue;
         }
         const citation = `- rollout_summaries/${block.slug}`;
-        // A raw block that reappears after being dropped from a projection is
-        // already ingested when its citation is present anywhere in MEMORY.md
-        // (e.g. a row that fell out of a maxInputs batch and returned).
-        // Appending again would duplicate the block's content.
+        const body = block.body + "\n\n### rollout_summary_files\n\n" + citation;
         if (memory.includes(citation)) {
+          const previous = priorBlocks.get(block.slug);
+          const old = previous && previous.body + "\n\n### rollout_summary_files\n\n" + citation;
+          if (old && old !== body && memory.includes(old)) {
+            // A checkpoint may reuse the same citation. Only replace bytes
+            // still identical to the old deterministic rendering.
+            memory = memory.replace(old, () => body);
+            report.push("checkpoint refreshed: " + block.slug);
+          }
           continue;
         }
-        const body = `${block.body}\n\n### rollout_summary_files\n\n${citation}`;
         if (!memory.includes(groupHeader)) {
           const applies = block.cwd && block.cwd !== "unknown" ? `applies_to: cwd=${block.cwd}` : "applies_to: cwd=all";
           const head = memory.trimEnd();
@@ -915,6 +939,24 @@ export class RuleConsolidateProvider implements ConsolidateProvider {
       }
       if (note.kind === "remember") {
         const line = `- ${note.content.replaceAll("\n", " ")}`;
+        const previous = input.previousNotes?.[note.filename];
+        if (previous) {
+          const old = "- " + previous.replaceAll("\n", " ");
+          const matches = parseMemoryGroups(memory, { adhocHeader: ADHOC_GROUP }).groups
+            .filter((group) => group.adhoc && group.text.split("\n").includes(old));
+          const target = matches[0];
+          if (!target || matches.length !== 1) {
+            report.push("note revision deferred for model review: " + note.filename);
+            continue;
+          }
+          const replacement = target.text.split("\n").map((l) => l === old ? line : l).join("\n");
+          const candidate = memory.replace(target.text, () => replacement);
+          if (measureMemoryCapacity(candidate, memory, { adhocHeader: ADHOC_GROUP }).violations.length) {
+            deferredNoteFilenames.push(note.filename);
+            continue;
+          }
+          memory = candidate;
+        }
         const already = memory.split("\n").some((l) => l.trim() === line.trim());
         if (!already) {
           let candidate: string;
@@ -1241,7 +1283,7 @@ function renderIndexLines(groups: string[], maxTokens: number = Number.POSITIVE_
   return lines;
 }
 
-function renderMinimalSummary(memory: string, maxInjectTokens: number = DEFAULT_MAX_INJECT_TOKENS): string {
+export function renderMinimalSummary(memory: string, maxInjectTokens: number = DEFAULT_MAX_INJECT_TOKENS): string {
   // Group names are copied out of MEMORY.md into the summary index; redact
   // them here so a secret that survived in a user-authored header can never
   // ride into memory_summary.md (the edit still passes validateEdits later).
@@ -1377,6 +1419,11 @@ const CONSOLIDATE_TOOLS: readonly ToolSpec[] = [
       type: "object",
       properties: {
         report: { type: "string", description: "Short summary of what changed." },
+        skipped_rollouts: {
+          type: "array",
+          items: { type: "string" },
+          description: "Fully read pending recap filenames deliberately skipped as having no new durable value.",
+        },
         applied_notes: {
           type: "array",
           items: { type: "string" },
@@ -1457,7 +1504,9 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
     );
     let messages: AgentTurnMessage[] = [{ role: "user", text: AGENT_BEGIN }];
     let readBytes = 0;
-    let readDiffFile = false;
+    const review = new Phase2Review(safeInput.workspace, safeInput.pendingRollouts ?? []);
+    const delivered = new Map<AgentTurnMessage, PageReceipt>();
+    let skippedRollouts: string[] = [];
     let report = "";
     let completed = false;
     let consumedNoteFilenames: string[] = [];
@@ -1553,6 +1602,10 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
         // tool turns valid.
         ...(reply.native === undefined ? {} : { native: reply.native }),
       });
+      for (const [message, page] of delivered) {
+        if (messages.includes(message)) review.record(page);
+      }
+      delivered.clear();
       let finished = false;
       for (const call of reply.toolCalls) {
         if (call.name === "finish") {
@@ -1565,7 +1618,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
           // to read first: finishing blind used to be accepted and would commit
           // a no-op while the pending inputs are marked selected, which is a
           // silent skip rather than a reviewed no-op.
-          if (safeInput.diff.length > 0 && !readDiffFile) {
+          if (safeInput.diff.length > 0 && !review.covers({ rel: PHASE2_DIFF_FILENAME, start: 0, end: 1 })) {
             messages.push(
               toolResultMessage(
                 call,
@@ -1575,7 +1628,15 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
             );
             continue;
           }
+          const edited = edits.find((edit) => edit.rel === "MEMORY.md")?.content;
+          const issue = review.finish(edited === safeInput.workspace["MEMORY.md"] ? undefined : edited, parsed.args.skipped_rollouts);
+          if (issue) {
+            messages.push(toolResultMessage(call, "rejected: " + issue, true));
+            continue;
+          }
           report = typeof parsed.args.report === "string" ? parsed.args.report : "consolidation finished";
+          const skips = new Set(Array.isArray(parsed.args.skipped_rollouts) ? parsed.args.skipped_rollouts : []);
+          skippedRollouts = (safeInput.pendingRollouts ?? []).filter((name) => skips.has(name));
           const appliedNotes = Array.isArray(parsed.args.applied_notes) ? parsed.args.applied_notes : [];
           // A note can only be settled by an actual MEMORY.md rewrite: claiming
           // it while writing nothing would silently swallow a forget or update
@@ -1592,14 +1653,10 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
           completed = true;
           finished = true;
           messages.push(toolResultMessage(call, "ok: consolidation finished", false));
-          continue;
+          break;
         }
         let outcome = this.#executeTool(call.name, call.arguments, safeInput, edits, rejected, rawWorkspace);
         if (call.name === "read_file" && !outcome.isError) {
-          const parsedCall = parseToolArguments(call.arguments);
-          if (parsedCall.ok && String((parsedCall.args as { rel?: unknown }).rel ?? "") === PHASE2_DIFF_FILENAME) {
-            readDiffFile = true;
-          }
           // Per-run read budget: page-by-page reading must stay bounded, or a
           // 1MB+ raw_memories could rebuild the megabyte request F1 removed.
           const remaining = Math.max(0, READ_FILE_TOTAL_BYTES_PER_RUN - readBytes);
@@ -1613,7 +1670,9 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
             readBytes += bytes;
           }
         }
-        messages.push(toolResultMessage(call, outcome.content, outcome.isError));
+        const message = toolResultMessage(call, outcome.content, outcome.isError);
+        if (outcome.page) delivered.set(message, outcome.page);
+        messages.push(message);
       }
       if (finished) break;
     }
@@ -1622,6 +1681,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
       report: report || `agent loop exhausted after ${this.steps} steps`,
       rejected,
       consumedNoteFilenames,
+      ...(skippedRollouts.length ? { skippedRollouts } : {}),
       completed,
     };
     } finally {
@@ -1639,7 +1699,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
      *  validation will compare against, or the tool gate and the commit gate
      *  disagree on a secret-redacted file (review P2-3). */
     rawWorkspace: Record<string, string>,
-  ): { content: string; isError: boolean } {
+  ): { content: string; isError: boolean; page?: PageReceipt } {
     const parsed = parseToolArguments(rawArguments);
     if (!parsed.ok) {
       return { content: `rejected: invalid tool arguments (${parsed.error})`, isError: true };
@@ -1673,7 +1733,12 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
             isError: false,
           };
         }
-        return { content: page.content, isError: false };
+        const offset = Number(args.offset ?? 0);
+        const bytes = Buffer.from(content);
+        // A page requested in the middle of a code point starts AFTER it.
+        let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+        while (((bytes[start] ?? 0) & 0xc0) === 0x80) start++;
+        return { content: page.content, isError: false, page: { rel, start, end: page.nextOffset ?? bytes.length } };
       }
       case "write_file": {
         let rel: string;
@@ -1843,9 +1908,18 @@ function buildConsolidationSystemPrompt(
     "offset/limit) and list_files; read rollout_summaries/*.md or raw_memories.md for",
     "the entries the diff marks as added or modified.",
     "Reads are budgeted for one run. If the diff reports truncation, the omitted",
-    "content still exists in raw_memories.md / rollout_summaries/ on disk: read the",
+    "content is available through raw_memories.md / rollout_summaries/. Read the",
     "most relevant entries there instead of re-reading the whole diff.",
   );
+  if (input.pendingRollouts?.length) {
+    sections.push(
+      "=== PENDING ROLLOUTS ===",
+      "Read each full rollout_summaries/<filename> or its entire raw_memories.md section before finish.",
+      "Cite adopted evidence inside an edited MEMORY.md task group. For a reviewed no-op, put its filename in",
+      "finish.skipped_rollouts. Unread inputs cannot be acknowledged. Use separate turns for reads and finish.",
+      ...input.pendingRollouts,
+    );
+  }
   const currentSummary = input.workspace["memory_summary.md"] ?? "";
   const { violation: currentViolation } = evaluateSummary(
     currentSummary,
@@ -2201,7 +2275,7 @@ function rescueRowlessCitations(
 /** Validate proposed edits before they touch disk: workspace confinement
  *  (enforced by writeWorkspaceText), markdown sanity for memory_summary.md,
  *  and engine-side secret/injection scans on the final bytes. */
-function validateMemoryProvenance(content: string, root: string, deletedSummaries: ReadonlySet<string>): void {
+function validateMemoryProvenance(content: string, root: string, deletedSummaries: ReadonlySet<string>, artifacts: Record<string, string>): void {
   if (!content.trim()) {
     return;
   }
@@ -2235,7 +2309,7 @@ function validateMemoryProvenance(content: string, root: string, deletedSummarie
           `consolidation edit rejected: ${header} cites a rollout summary that is removed by this consolidation (rollout_summaries/${name})`,
         );
       }
-      if (!existsSync(rolloutSummaryPath(root, name))) {
+      if (!artifacts["rollout_summaries/" + name] && !existsSync(rolloutSummaryPath(root, name))) {
         throw new Error(
           `consolidation edit rejected: ${header} cites a rollout summary that does not exist (rollout_summaries/${name})`,
         );
@@ -2310,6 +2384,7 @@ function validateEdits(
   edits: ConsolidateEdit[],
   opts: {
     requireProvenance: boolean;
+    artifacts: Record<string, string>;
     root: string;
     deletedSummaries: ReadonlySet<string>;
     /** MEMORY.md as it is on disk before this run: the growth baseline for the
@@ -2347,7 +2422,7 @@ function validateEdits(
       throw new Error(`consolidation edit rejected: ${rel} contains an injection pattern (${flags.flags[0] ?? ""})`);
     }
     if (rel === "MEMORY.md" && opts.requireProvenance) {
-      validateMemoryProvenance(content, opts.root, opts.deletedSummaries);
+      validateMemoryProvenance(content, opts.root, opts.deletedSummaries, opts.artifacts);
     }
     // R4C-1: retention flags survive a rewrite. This runs for the deterministic
     // writer too: the rule provider never drops a flag today, and a future one
@@ -2955,9 +3030,9 @@ async function auditRecoveryQuietly(root: string, action: string, ns: string, de
 function virtualArtifactWorkspace(
   root: string,
   plan: ConsolidatePlan,
-  opts: { keepDeletions?: ReadonlySet<string>; keepAllDeletions?: boolean } = {},
+  opts: { base?: Record<string, GenerationFileSnapshot>; keepDeletions?: ReadonlySet<string>; keepAllDeletions?: boolean } = {},
 ): Record<string, GenerationFileSnapshot> {
-  const workspace = snapshotWorkspace(root);
+  const workspace = opts.base ? { ...opts.base } : snapshotWorkspace(root);
   const artifactRels = new Set([
     ...rolloutSlugs(root).map((slug) => `rollout_summaries/${slug}`),
     ...Object.keys(plan.artifacts).filter((rel) => rel.startsWith("rollout_summaries/")),
@@ -2981,37 +3056,9 @@ function virtualArtifactWorkspace(
   return workspace;
 }
 
-function stableHash(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-function sortedRecord(value: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-/** Revision covers all markdown inputs and the last baseline. A provider may
- * take minutes; this lets the commit reject a concurrent manual edit instead
- * of silently replacing it. */
-function workspaceRevision(root: string): string {
-  return stableHash({
-    workspace: sortedRecord(workspaceSnapshotForProvider(root)),
-    baseline: sortedRecord(loadBaseline(root)),
-  });
-}
-
-/** Revision guard over stage-1 rows ONLY (deliberately not ad_hoc_notes):
- *  pendingAdHocNotes may settle or adopt note rows while the first plan runs
- *  (that is exactly the execute path's contract), which would otherwise trip
- *  the "inputs changed while planning" check on every first run. Excluding
- *  notes is safe: they are re-read fresh in the second plan call and at
- *  merge time, so a note that arrives between the two calls surfaces in the
- *  fresh plan or the next run instead — a missed new note is acceptable,
- *  and no stage-1 corruption is possible. */
-function stageRevision(idx: Index): string {
-  return stableHash({
-    stages: idx.stageList().sort((a, b) => a.rolloutKey.localeCompare(b.rolloutKey)),
-  });
-}
+/** A late revision race still owns the lease. Recover the applied files
+ * before reporting contention to the automatic retry policy. */
+class CommitInputConflict extends Error {}
 
 /** Converge a conflict bundle parked by THIS process's own apply. The database
  *  never committed that generation (the apply side runs before the commit
@@ -3115,6 +3162,7 @@ export async function runConsolidation(
   if (opts.isPaused?.()) throw new Error("consolidation paused: workspace memory is disabled");
   const injectBudget = opts.injectBudgetTokens ?? DEFAULT_MAX_INJECT_TOKENS;
   ensureLayout(root);
+  const planOptions = provider instanceof LlmLoopConsolidateProvider ? { reviewBytes: READ_FILE_RESERVED_BYTES } : {};
   if (!opts.execute) {
     // Dry-run still reports the oversized-store repair hint: the plan itself
     // cannot read such a file, so a raw read error would be a dead end.
@@ -3122,7 +3170,7 @@ export async function runConsolidation(
     if (oversized.length > 0) {
       throw new WorkspaceOversizedError(oversized);
     }
-    const plan = await planConsolidation(root, opts.config);
+    const plan = await planConsolidation(root, opts.config, planOptions);
     return { plan, result: null, applied: false, message: plan.preview };
   }
   const idx = await Index.create(indexDb(root));
@@ -3208,30 +3256,13 @@ export async function runConsolidation(
       throw new WorkspaceOversizedError(oversizedDocs);
     }
     idx.metaDelete("oversized_repair_hint");
-    const beforePlanStageRevision = stageRevision(idx);
-    await planConsolidation(root, opts.config, { adopt: true, settle: true });
+    const providerBaseStageRevision = stageRevision(idx);
+    const freshPlan = await planConsolidation(root, opts.config, { ...planOptions, adopt: true, settle: true });
     if (opts.isPaused?.()) throw new Error("consolidation paused: workspace memory is disabled");
-    const afterPlanStageRevision = stageRevision(idx);
-    if (beforePlanStageRevision !== afterPlanStageRevision) {
+    if (stageRevision(idx) !== providerBaseStageRevision) {
       throw new ConsolidationContentionError("consolidation inputs changed while planning; retry");
     }
-    const freshPlan = await planConsolidation(root, opts.config, { adopt: true, settle: true });
-    if (opts.isPaused?.()) throw new Error("consolidation paused: workspace memory is disabled");
-    if (stageRevision(idx) !== afterPlanStageRevision) {
-      throw new ConsolidationContentionError("consolidation inputs changed after artifact sync; retry");
-    }
-    // Codex-style succeeded_no_workspace_changes: skip the agent entirely when
-    // there is genuinely nothing to do. Pending stage-1 work always produces a
-    // raw_memories.md diff (renderRawMemories changes), so an empty diff with
-    // no pending notes and no rows to prune means nothing would change. The
-    // plan's notes list is the gate rather than the `applied` flag: a note
-    // edited in place after being applied re-enters the list as pending work
-    // while still marked applied in the DB. Pruned rows are pending bookkeeping
-    // too — their deletions only land in the commit transaction, so a plan that
-    // prunes must run even when its diff is empty (e.g. a never-consolidated
-    // row that fell out of the window leaves no artifacts to diff). The early
-    // return still runs the finally block, which releases the lease and clears
-    // the renew timer.
+    const pendingRollouts = freshPlan.pendingRollouts ?? [];
     // Codex parity (phase2.rs:131-135): a no-op is only a no-op when the
     // artifact set is already valid. An invalid summary with no other work must
     // still reach the agent, otherwise a legacy oversized file stays frozen
@@ -3263,6 +3294,7 @@ export async function runConsolidation(
       return workspaceFileHasContent(root, "MEMORY.md");
     })();
     if (
+      pendingRollouts.length === 0 &&
       freshPlan.diff.length === 0 &&
       freshPlan.notes.length === 0 &&
       freshPlan.pruned.length === 0 &&
@@ -3271,13 +3303,8 @@ export async function runConsolidation(
     ) {
       return { plan: freshPlan, result: null, applied: false, message: "no changes: nothing to consolidate" };
     }
-    // Codex parity (sync_workspace_inputs): stage the plan's artifacts on disk
-    // BEFORE the provider so the agent and the provenance validation read the
-    // same files. The baseline is deliberately untouched here — only the
-    // commit below advances it, so a failed provider leaves the workspace diff
-    // that drives the next retry intact.
+    // Keep new stage evidence private until the generation publishes it.
     if (opts.isPaused?.()) throw new Error("consolidation paused: workspace memory is disabled");
-    syncArtifacts(root, freshPlan, generationScope(idx, owner), generationRecoveryOptions(idx));
     // Codex-style extension-resource retention, BEFORE the provider sees the
     // workspace (alignment F2): the prune candidates are surfaced in the
     // provider prompt so the agent removes MEMORY.md content supported only
@@ -3289,17 +3316,26 @@ export async function runConsolidation(
       root,
       opts.config?.resourceRetentionDays ?? DEFAULT_PIPELINE_CONFIG.resourceRetentionDays,
     );
-    const workspace = workspaceSnapshotForProvider(root);
+    const published = publishedInputs(root);
+    providerBaseRevision = workspaceRevision(root, published);
+    const workspace = candidateInputs(published, freshPlan.artifacts, freshPlan.notes);
+    if (!notesCurrent(root, idx, freshPlan.notes)) {
+      throw new ConsolidationContentionError("note changed before consolidation; retry");
+    }
     // Codex parity: the workspace diff is a virtual provider-visible file the
     // agent reads first (with read_file paging), never inline prompt text. It
     // is provider-visible only — nothing is written to disk and the editable
     // allowlist rejects writes to it.
     workspace[PHASE2_DIFF_FILENAME] = renderPhase2DiffFile(freshPlan.diff, PHASE2_DIFF_READABLE_BYTES);
-    providerBaseRevision = workspaceRevision(root);
-    const providerBaseStageRevision = stageRevision(idx);
     const input: ConsolidateInput = {
       workspace,
       diff: freshPlan.diff,
+      pendingRollouts: [...pendingRollouts],
+      ...(provider instanceof RuleConsolidateProvider ? {
+        previousRaw: published["raw_memories.md"] ?? "",
+        previousNotes: Object.fromEntries(freshPlan.notes.filter((note) => note.applied)
+          .map((note) => [note.filename, idx.noteGet(note.id)?.content ?? ""])),
+      } : {}),
       notes: freshPlan.notes.map((n) => ({ kind: n.kind, filename: n.filename, content: n.content })),
       memoryRoot: memoryWorkspace(root),
       prunedResources,
@@ -3310,12 +3346,14 @@ export async function runConsolidation(
     };
     const result = await provider.consolidate(input);
     // The provider can finish after a workspace disable. Never commit an
-    // off-period consolidation; the staged inputs stay for the next run.
+    // off-period consolidation. The pending database rows stay for the next run.
     if (opts.isPaused?.()) throw new Error("consolidation paused: workspace memory is disabled");
     if (!idx.consolidationRenew(WORKSPACE_WRITE_LEASE_KEY, owner, new Date().toISOString(), WORKSPACE_WRITE_LEASE_MS)) {
       throw new ConsolidationContentionError("consolidation lease lost before commit; retry");
     }
-    if (workspaceRevision(root) !== providerBaseRevision || stageRevision(idx) !== providerBaseStageRevision) {
+    const inputsCurrent = (): boolean =>
+      notesCurrent(root, idx, freshPlan.notes) && stageRevision(idx) === providerBaseStageRevision;
+    if (workspaceRevision(root) !== providerBaseRevision || !inputsCurrent()) {
       throw new ConsolidationContentionError("consolidation inputs changed while provider was running; retry");
     }
     if (result.completed === false) {
@@ -3331,6 +3369,20 @@ export async function runConsolidation(
     // passes the same secret / injection / size / v1-header checks as any
     // model-authored edit.
     const providerEdits: ConsolidateEdit[] = [...result.edits];
+    const consumed = new Set(result.consumedNoteFilenames ?? []);
+    const consumedNotes = freshPlan.notes.filter((n) => consumed.has(n.filename));
+    const invalidates = consumedNotes.some((note) => note.applied || note.kind !== "remember");
+    if (invalidates) {
+      const edited = [...providerEdits].reverse().find((edit) => edit.rel === "MEMORY.md");
+      if (!edited || edited.content.trim() === (published["MEMORY.md"] ?? "").trim()) {
+        throw new Error("revision requires a changed handbook");
+      }
+      // Profile text has no source map. Never carry it across invalidation.
+      for (let i = providerEdits.length - 1; i >= 0; i--) {
+        if (providerEdits[i]?.rel === "memory_summary.md") providerEdits.splice(i, 1);
+      }
+      providerEdits.push({ rel: "memory_summary.md", content: renderMinimalSummary(edited.content, injectBudget) });
+    }
     const lastSummaryEdit = [...providerEdits].reverse().find((edit) => edit.rel === "memory_summary.md");
     const rawSummaryAfter = lastSummaryEdit?.content ?? input.workspace["memory_summary.md"] ?? "";
     // Deterministic structural repair BEFORE any decision: a legacy file may
@@ -3444,6 +3496,7 @@ export async function runConsolidation(
       }
     }
     const edits = validateEdits(providerEdits, {
+      artifacts: freshPlan.artifacts,
       requireProvenance: provider.name !== "rule",
       root,
       deletedSummaries,
@@ -3467,12 +3520,15 @@ export async function runConsolidation(
     // disk (its physical unlink is drained after COMMIT), while the BASELINE
     // excludes them so the next plan sees no phantom diff. Keep-set survivors
     // are present on both sides.
-    const afterWorkspace = virtualArtifactWorkspace(root, freshPlan, { keepAllDeletions: true });
-    const baselineWorkspace = virtualArtifactWorkspace(root, freshPlan, { keepDeletions: keptArtifactRels });
+    const afterWorkspace = virtualArtifactWorkspace(root, freshPlan, { base: beforeWorkspace, keepAllDeletions: true });
+    const baselineWorkspace = virtualArtifactWorkspace(root, freshPlan, { base: beforeWorkspace, keepDeletions: keptArtifactRels });
     for (const edit of edits) {
       afterWorkspace[edit.rel] = { present: true, content: edit.content };
       baselineWorkspace[edit.rel] = { present: true, content: edit.content };
     }
+    const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", afterWorkspace["MEMORY.md"]?.content ?? "");
+    revisions.project(afterWorkspace);
+    revisions.project(baselineWorkspace);
     // Codex parity (phase2.rs:406-418): the artifact SET is what the next
     // session reads, so the effective files are validated before a generation
     // exists. An untouched-but-invalid summary fails the run here (baseline
@@ -3501,6 +3557,7 @@ export async function runConsolidation(
         effectiveViolation = evaluateSummary(fitted, injectBudget).violation;
       }
     }
+    if (summaryRepaired) baselineWorkspace["memory_summary.md"] = { present: true, content: effectiveSummary };
     const summaryTokens = estimateTokens(effectiveSummary.trim());
     // The deterministic writer cannot repair what needs a model (compress an
     // oversized body, remove rollout paths): failing it would freeze every
@@ -3514,6 +3571,9 @@ export async function runConsolidation(
     // through the operator restore path (origin=consolidate) instead of only
     // being repairable by the next provider run.
     const historyEntries = await recordPreWriteHistory(root, idx, beforeWorkspace, afterWorkspace, "consolidate");
+    if (!inputsCurrent() || workspaceRevision(root) !== providerBaseRevision) {
+      throw new ConsolidationContentionError("inputs changed before publication; retry");
+    }
     generation = prepareGeneration(
       root,
       randomUUID().replaceAll("-", ""),
@@ -3527,25 +3587,27 @@ export async function runConsolidation(
       applyGeneration(root, generation, "after", { fence: generationApplyFence(idx, owner) });
       idx.withTransaction(() => {
         generationCrashPoint("in-commit");
-        const consumed = new Set(result.consumedNoteFilenames ?? []);
-        const consumedNotes = freshPlan.notes.filter((n) => consumed.has(n.filename));
-        // R4V-P2: a note revoked while the provider was running must not become
-        // "revoked + applied": the tombstone claims it was never merged, and a
-        // row marked applied would contradict that audit trail (and was possible
-        // with no guard between the plan read and this commit). noteMarkApplied
-        // skips it; report the skip instead of losing the consumed accounting.
-        const appliedNoteIds = new Set(idx.noteMarkApplied(consumedNotes.map((note) => note.id)));
-        for (const note of consumedNotes) {
-          if (!appliedNoteIds.has(note.id)) {
-            const currentNote = idx.noteGet(note.id);
-            if (currentNote !== undefined && currentNote.revokedAt !== null) {
-              idx.audit("adhoc.skip", "-", `note revoked before commit; not marked applied (${note.filename})`);
-            }
-            continue;
+        // This transaction serializes with revoke and stage upserts. A failed
+        // fence here must roll back the applied files while we own the lease.
+        if (!inputsCurrent()) throw new CommitInputConflict("consolidation inputs changed at commit; retry");
+        if (prunablePlan.length) {
+          const outside = new Set(idx.stageOutsideWindow(opts.config?.maxUnusedDays ?? DEFAULT_PIPELINE_CONFIG.maxUnusedDays)
+            .map((row) => row.rolloutKey));
+          if (prunablePlan.some((row) => !outside.has(row.rolloutKey))) {
+            throw new CommitInputConflict("prune candidate used during consolidation; retry");
           }
-          // Record the merged file content so an in-place edit of the note
-          // file is detected as new work next time (codex-style).
-          idx.noteSyncContent(note.id, note.content);
+        }
+        revisions.commit();
+        settleNotes(idx, consumedNotes);
+        if (provider instanceof LlmLoopConsolidateProvider) {
+          const skipped = new Set(result.skippedRollouts);
+          const pending = new Set(pendingRollouts);
+          for (const row of freshPlan.selected) {
+            if (pending.has(row.artifactFilename)) {
+              idx.audit("consolidate.review", row.artifactFilename,
+                (skipped.has(row.artifactFilename) ? "skip " : "adopt ") + row.sourceUpdatedAt);
+            }
+          }
         }
         idx.stageMarkSelected(freshPlan.selected.map((s) => s.rolloutKey));
         // A3: a plan-pruned row whose artifact is CITED by the post-provider
@@ -3696,6 +3758,7 @@ export async function runConsolidation(
           // the next run) retries; the original failure below wins.
         }
       }
+      if (err instanceof CommitInputConflict) throw new ConsolidationContentionError(err.message);
       throw err;
     }
     return {
@@ -3705,9 +3768,7 @@ export async function runConsolidation(
       message: `consolidated: ${edits.length} file(s) updated by ${provider.name}${summaryInitialized ? " (memory_summary.md initialized)" : ""}`,
     };
   } catch (err) {
-    // A conflict parked by the pre-commit artifact sync (no generation variable
-    // yet) or by the commit apply: converge it so a hand edit cannot leave the
-    // store blocked forever.
+    // Resolve a hand edit detected during publication before the next reader.
     await convergeOwnConflict(root, err);
     if (!committed && generation && !leaseLost && !(err instanceof ConsolidationContentionError)) {
       try {
@@ -3728,17 +3789,3 @@ export async function runConsolidation(
     }
   }
 }
-
-function workspaceSnapshotForProvider(root: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const rel of listWorkspaceFiles(root)) {
-    out[rel] = readWorkspaceText(root, rel);
-  }
-  // Pending note files live under extensions/ (excluded from listWorkspaceFiles
-  // only because they are inputs, not docs); merge them for the provider.
-  for (const name of listAdHocNoteFiles(root)) {
-    out[`extensions/ad_hoc/notes/${name}`] = readAdHocNoteFile(root, name);
-  }
-  return out;
-}
-

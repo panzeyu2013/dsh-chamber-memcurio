@@ -15,13 +15,24 @@ const MAX_EVIDENCE_JSON_CHARS = 64_000;
  * flagged for the model-facing prompt, and the content hash excludes volatile
  * timestamps so duplicate idle events are idempotent. */
 export function createEvidenceSnapshot(inputs) {
-    const items = [];
+    return buildEvidenceSnapshot(inputs);
+}
+function buildEvidenceSnapshot(inputs, order) {
+    const selected = [];
     let truncated = false;
     let redacted = false;
     let injectionDetected = false;
     let size = 0;
-    for (const input of inputs) {
-        if (items.length >= MAX_EVIDENCE_ITEMS) {
+    for (const index of order ?? inputs.keys()) {
+        const input = inputs[index];
+        if (!input)
+            continue;
+        if (input.capture) {
+            truncated = true;
+            redacted ||= input.capture.redacted;
+            injectionDetected ||= input.capture.injectionDetected;
+        }
+        if (selected.length >= MAX_EVIDENCE_ITEMS) {
             truncated = true;
             break;
         }
@@ -63,12 +74,51 @@ export function createEvidenceSnapshot(inputs) {
             truncated = true;
             break;
         }
-        items.push(item);
+        selected.push({ index, item });
         size += itemSize;
     }
+    if (order && order.length < inputs.length)
+        truncated = true;
+    const items = selected.sort((a, b) => a.index - b.index).map(({ item }) => item);
     const canonical = JSON.stringify({ schemaVersion: 1, items });
     const contentHash = createHash("sha256").update(canonical).digest("hex");
     return { schemaVersion: 1, contentHash, items, truncated, redacted, injectionDetected };
+}
+/** Redact before splitting a long message so a boundary cannot leak
+ * a secret fragment. Preserve the closing instruction as well as the topic. */
+export function captureMessage(kind, text) {
+    if (!text || text.length <= MAX_EVIDENCE_TEXT_CHARS)
+        return { kind, text };
+    const redacted = redactSecrets(text);
+    const half = Math.floor((MAX_EVIDENCE_TEXT_CHARS - 3) / 2);
+    const body = redacted.text;
+    return {
+        kind,
+        text: body.length <= MAX_EVIDENCE_TEXT_CHARS ? body
+            : body.slice(0, half).replace(/[\uD800-\uDBFF]$/, "") + "\n…\n" + body.slice(-half).replace(/^[\uDC00-\uDFFF]/, ""),
+        capture: { redacted: redacted.redacted, injectionDetected: !sanitizeForInjection(text).safe },
+    };
+}
+/** Select before truncation. The newest user turn, summary, assistant reply
+ * and tool result get first claim on space. Round-robin the remaining recent
+ * evidence by kind and restore the supplied order before hashing. */
+export function checkpointEvidence(inputs) {
+    const lanes = new Map([
+        ["user", []], ["summary", []], ["assistant", []], ["tool", []], ["event", []],
+    ]);
+    inputs.forEach((item, i) => { lanes.get(item.kind)?.push(i); });
+    const order = [];
+    while (order.length < inputs.length && order.length < MAX_EVIDENCE_ITEMS) {
+        const before = order.length;
+        for (const lane of lanes.values()) {
+            const index = lane.pop();
+            if (index !== undefined)
+                order.push(index);
+        }
+        if (order.length === before)
+            break;
+    }
+    return buildEvidenceSnapshot(inputs, order);
 }
 export class ProviderNotConfiguredError extends Error {
     constructor(message) {

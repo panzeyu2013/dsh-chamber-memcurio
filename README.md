@@ -63,7 +63,7 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 ## 快速开始
 
-v0.0.18 已适配 DSH `0.3.0-alpha.1`，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha 与 0.3.0-alpha.1 需要 `^24.22.3 || >=26.13.1`。
+当前源码的开发与验收基准为 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha 与 0.3.0-rc.4 需要 `^24.22.3 || >=26.13.1`。
 
 安装以下 Release 包后重启对应实例，已有 v12 记忆库可直接使用。
 

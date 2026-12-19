@@ -149,6 +149,7 @@ export const NON_WRITE_OTHER_ACTIONS: ReadonlySet<string> = new Set([
   "consolidate.auto_capacity_blocked",
   "consolidate.capacity_over_hard",
   "consolidate.capacity_soft",
+  "consolidate.review",
   "consolidate.citation_dropped",
   "consolidate.capacity_repair",
   "consolidate.capacity_repaired",

@@ -1,3 +1,4 @@
+import { INVALIDATED_AT } from "./memory-lifecycle.js";
 /**
  * A8 operator-only restore surface for the two injected documents
  * (MEMORY.md / memory_summary.md).
@@ -428,7 +429,11 @@ function artifactFileExists(root, name) {
         return false;
     }
 }
-function analyzeProvenance(idx, root, rel, content) {
+function analyzeProvenance(idx, root, rel, content, entry) {
+    const invalidatedAt = idx?.metaGet(INVALIDATED_AT);
+    if (invalidatedAt && entry.createdAt <= invalidatedAt) {
+        return { checked: true, ok: false, degraded: false, invalidatedAt, cited: [], missing: [], tombstoned: [], unbacked: [], stray: [] };
+    }
     if (rel !== "MEMORY.md") {
         return { checked: false, ok: true, degraded: false, cited: [], missing: [], tombstoned: [], unbacked: [], stray: [] };
     }
@@ -571,6 +576,8 @@ function buildWarnings(rel, current, provenance, safety) {
     if (!current.present) {
         warnings.push("current file is missing; confirm is the sha256 of empty content");
     }
+    if (provenance.invalidatedAt)
+        warnings.push("snapshot predates memory invalidation at " + provenance.invalidatedAt);
     if (!provenance.checked) {
         warnings.push(`provenance citation check does not apply to ${rel}`);
     }
@@ -601,7 +608,7 @@ async function buildPlan(root, rel, source) {
     const current = readCurrentSnapshot(storeRoot, safeRel);
     const idx = await openReadIndex(storeRoot);
     try {
-        const provenance = analyzeProvenance(idx, storeRoot, safeRel, content);
+        const provenance = analyzeProvenance(idx, storeRoot, safeRel, content, entry);
         const safety = analyzeSafety(storeRoot, safeRel, content);
         const { blockers } = collectBlockers(storeRoot);
         return {
@@ -812,13 +819,15 @@ export async function executeRestore(root, plan, opts = {}) {
         if (confirmValue !== undefined && !confirmMatches(confirmValue, current.sha256.slice(0, CONFIRM_HEX_CHARS))) {
             refuse(idx, plan, actor, new RestoreError("confirm-mismatch", "confirm does not match the current file hash"));
         }
-        const provenance = analyzeProvenance(idx, storeRoot, rel, source.content);
+        const provenance = analyzeProvenance(idx, storeRoot, rel, source.content, source.entry);
         const safety = analyzeSafety(storeRoot, rel, source.content);
         const warnings = buildWarnings(rel, current, provenance, safety);
         if (!provenance.ok || (provenance.degraded && !allowDegraded)) {
-            const reason = !provenance.ok
-                ? `restored ${rel} cites deleted/tombstoned rollout evidence: ${[...provenance.missing, ...provenance.tombstoned].join(", ")}`
-                : `restored ${rel} has degraded provenance (${String(provenance.unbacked.length)} unbacked citation(s)); pass allowDegraded to accept`;
+            const reason = provenance.invalidatedAt
+                ? "snapshot predates memory invalidation at " + provenance.invalidatedAt
+                : !provenance.ok
+                    ? `restored ${rel} cites deleted/tombstoned rollout evidence: ${[...provenance.missing, ...provenance.tombstoned].join(", ")}`
+                    : `restored ${rel} has degraded provenance (${String(provenance.unbacked.length)} unbacked citation(s)); pass allowDegraded to accept`;
             refuse(idx, plan, actor, new RestoreError("provenance-blocked", reason, {
                 missing: provenance.missing,
                 tombstoned: provenance.tombstoned,
@@ -871,7 +880,7 @@ export async function executeRestore(root, plan, opts = {}) {
         // a mismatch here means the DB changed in a way we could not predict
         // (recovery thread, direct API write). Roll back to the pre-image rather
         // than leave unverifiable bytes in the injected document.
-        const postProvenance = analyzeProvenance(idx, storeRoot, rel, after);
+        const postProvenance = analyzeProvenance(idx, storeRoot, rel, after, source.entry);
         if (!postProvenance.ok || (postProvenance.degraded && !allowDegraded)) {
             const rolledBack = rollbackWrite(storeRoot, rel, current, idx, actor, "post-write provenance check failed");
             throw new RestoreError("provenance-blocked", `${rel} failed the post-write provenance check; ${rolledBack ? "pre-restore bytes were restored" : "ROLLBACK FAILED"}`, { provenance: postProvenance, rolledBack, historyEntry });

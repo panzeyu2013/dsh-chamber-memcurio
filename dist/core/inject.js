@@ -1,3 +1,4 @@
+import { memoryVisibility } from "./visibility.js";
 import { randomBytes } from "node:crypto";
 import { loadConfig } from "./config.js";
 import { DEFAULT_MAX_INJECT_TOKENS, SUMMARY_INJECTION_LABEL, SUMMARY_INJECTION_WARNING, SUMMARY_NONCE_HEX_CHARS, summaryInjectionFramingTokens, truncateMiddle, } from "./budget.js";
@@ -16,7 +17,10 @@ export const MAX_HIT_CHARS = 220;
  *  the block header carries the meaning once. */
 export function renderHitLine(hit) {
     const text = hit.content.replaceAll("\n", " ").replaceAll(/\s+/g, " ").trim();
-    return `${hit.rel}:${hit.line} ${text.length > MAX_HIT_CHARS ? `${text.slice(0, MAX_HIT_CHARS)}…` : text}`;
+    // Historical references are navigation hints. Keep their preview short
+    // and require a deliberate read for details.
+    const limit = text.startsWith("[historical] ") ? 64 : MAX_HIT_CHARS;
+    return `${hit.rel}:${hit.line} ${text.length > limit ? `${text.slice(0, limit)}…` : text}`;
 }
 /** The dynamic block: one short header plus the hit lines. */
 export function renderHitBlock(hits) {
@@ -55,7 +59,8 @@ export function renderMemoryContext(root, budgetTokens) {
     // instead of throwing out of the injection path, which would silently starve
     // every step of memory. A missing file still reads as "" and a directory
     // still throws (caught by the pre-step's degradation path).
-    const summary = readLenientText(root, "memory_summary.md").text.trim();
+    const rawSummary = readLenientText(root, "memory_summary.md").text.trim();
+    const summary = rawSummary && memoryVisibility(root).filter("memory_summary.md", rawSummary).trim();
     if (!summary) {
         return "";
     }

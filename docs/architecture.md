@@ -77,7 +77,11 @@ src/
 ├── engine.ts        宿主集成引擎（MemcurioAdapter：会话记账 / durable checkpoint / worker / 注入 / 压缩上下文 / 自动整合）
 ├── core/
 │   ├── adhoc.ts        ad-hoc notes（add/list/pending/markApplied + 脱敏 + v12 provenance/revoke 墓碑 + compactRevokedNotes 过期墓碑配额回收）
-│   ├── consolidate.ts  Phase 2 整合（planConsolidation / syncArtifacts / Rule + LlmLoop（name=llm-loop）provider / runConsolidation）
+│   ├── consolidate.ts  Phase 2 整合计划、规则写入、模型循环与发布
+│   ├── consolidation-inputs.ts  候选工作区、输入版本检查、笔记确认
+│   ├── phase2-review.ts  待审批次、按字节核对已交付的证据页
+│   ├── memory-lifecycle.ts  笔记版本、失效关系、按来源过滤已移除的事实
+│   ├── visibility.ts   读取、检索、注入共用的过期标记处理
 │   │                    + A2 两阶段 prune（scan → outbox → drain：archive/ledger）+ A3 citation keep-set + workspace 写租约
 │   ├── artifacts.ts    rollout key → stable artifact id/filename
 │   ├── channel.ts      LlmChannel 契约（宿主 ctx.llm 注入的模型通道；引擎不直连任何 provider；
@@ -147,25 +151,26 @@ docs/
 
 ```
 session 事件（DSH：session lifecycle + turn/end + compaction 摘要）
-  → 插件组装有界、脱敏 EvidenceSnapshot（消息/工具/文件/压缩摘要）
+  → 引擎按接收序号记录消息、工具、压缩摘要。各类证据从最近一条轮流取样，用户优先，再按原顺序生成脱敏快照
+  → 单项上限 4,000 字符，长消息先脱敏再保留首尾。总预算 256 项、64,000 个序列化字符，保留内容决定幂等键
   → SQLite extraction_jobs（幂等键 + lease + retry/dead-letter；`blocked` 是配置等待态，路由/模型可用后自动复活，另有 5 分钟慢探兜底）
   → worker 执行 Phase 1 抽取：模型回合只调用 save_extraction（载荷字段格式在工具 schema）或 skip_extraction（no-op 门）→ 校验（redactSecrets + 注入扫描**按行修复**，修复后仍不安全或为空才拒绝）→ stage1_outputs（raw_memory / rollout_summary / slug）
   → stage1 DB（stageUpsert + audit）
   → Phase 2 整合（consolidate.ts；**需求驱动**：turn/end 与 store 首个活会话 bootstrap 触发 maybeConsolidate，
        休眠清扫与 detached 定时器都不再驱动 Phase 2，store 级 abort，不占用退役 30s 预算）：
-       planConsolidation 选窗口内 stage1（A3 keep-set：lenient 读 MEMORY.md 的 citation，读不全则本轮不剪枝）→ 渲染 artifacts（raw_memories 升序合并 / rollout_summaries）
-       → 先恢复：lease 内 recoverPendingGenerations 收敛上次半应用 generation；仍不安全则本次中止（读面保持降级）
-       → syncArtifacts 经 generation 协议把 artifacts 落盘（只发布新增/更新，pruned 文件保留到 COMMIT 后；
-         baseline 只随成功提交推进，失败保留 diff 供重试）
-       → provider 输入**外置**：workspace diff 渲染成虚拟文件 phase2_workspace_diff.md（上限 = min(4 MiB, 单 run 读预算-64KB)，
-         保证 diff 能在一次 run 的读预算内读完；超出加截断标记）放进 provider 可见 workspace，
-         system prompt 只给路径/notes，diff 永不内联、read_file 分页读取
+       写租约内先恢复未完成的 generation，再扫描待清理来源
+       → planConsolidation 选取窗口内 stage1 行并渲染本轮候选，超出批次的待审输入保留原发布版本
+       → 仅整合器可见候选工作区和 phase2_workspace_diff.md。模型通过 read_file 分页读取
+       → LLM 每批至多 16 个新来源，按 256,000 字节的摘要预算选取，单一大来源保证有一次处理机会
+       → 每个来源须在先前模型轮次收到完整摘要或完整 raw 段。修改过的手册块须引用采纳的来源
+         模型用 finish.skipped_rollouts 明确跳过其余已读输入。未完成的批次保留 pending
        → provider（有可用路由时 llm-loop，run 预算默认 30 分钟；无路由或通道无 agent() 时 Rule 并审计 consolidate.fallback；
          LLM 运行失败零提交并写 retry_at（1h 后才允许下一次用户活动重试）；连续 3 次且无更新输入时暂停自动触发（6h 后允许一次探针），宿主/退役 abort 不记失败、不烧抽取 attempt；
          INIT：落盘前 workspace 无 v1 摘要时由 runConsolidation 兜底补最小 v1 摘要）仅改写白名单文档（MEMORY.md / memory_summary.md / 批准的 skill）
        → keep-set 用 provider 写后的 MEMORY.md 重算 → 容量闸（增长越过硬上限抛 CapacityError → blocked(capacity)）
          → generation prepare/apply（after）+ revision/lease 复查
-       → DB 事务：audit + note 标记 applied + noteSyncContent + stageMarkSelected/stageMarkDeleted + stagePruneRetention（keepKeys 保护）
+       → DB 事务复核阶段输入版本、全部已提供笔记的状态与正文、待剪来源是否因新访问回到窗口
+         复核失败则恢复应用前文件。成功则写 consolidate.review、笔记版本和 applied 标记、stage 选择与保留结果
          + pruneOutboxStage（plan 删除 + retention 文件 + 扩展资源）+ meta 提交 (id, seq) + saveBaseline
        → COMMIT 后 drainPruneOutbox：state/pruned 归档 → unlink → prune_ledger（幂等；失败留 outbox 下次自愈）
         → v12 块镜像 backfill（syncMemoryBlocks：内容 token 驱动；MEMORY.md Task Group → memory_blocks + memory_block_sources，
@@ -174,6 +179,10 @@ session 事件（DSH：session lifecycle + turn/end + compaction 摘要）
 ```
 
 ### 读路径
+
+普通检索、列表与直接读取只公开待应用且通过检查的 remember 文件。整合器还可见本轮有效的 forget、update 和经过编辑的已应用笔记。撤销记录及其文件只留给运维。使用次数影响保留期，与内容版本分开计算。
+
+手册头的 `stale: true` 会隐藏过期块和仅由该块引用的来源。与有效块共享的来源仍可查。用户同时固定的过期材料保留显式 `[historical]` 标识，搜索分数乘 0.8，动态预览上限 64 字符。相同的过期项目符号会从摘要中过滤。手册超过完整读取上限时，无法可靠推断所有行号或引用关系。
 
 ```
 SYSTEM PROMPT（与工具 schema 同区，order 2950）：read_path 指南的**契约版**（标题 `## memory`；决策边界 / verify 防漂移与披露 / 条件式 citation 遥测：只对真正 search/read 过的文件调用 memory_cite，仅靠注入摘要不计 / 写入门槛：仅用户显式要求，只写 note / 用户优先序）——检索机制（布局、quick pass 步骤与预算）已下沉到 memory_* 工具 description，system 段不再常驻；全文无文件系统路径；**仅当该会话 store 的 memory_summary.md 非空且通过注入扫描（可注入）、且本进程确实注册了记忆工具（registerTools 的 apply 期快照，改设置需重启）时才注册**（codex 同款：空摘要 → None → 什么都不发）
@@ -202,6 +211,12 @@ Settings / profile patch: defaultWorkspaceEnabled + workspaceOverrides
 `MemcurioAdapter.pause()/resume()` 是核心层唯一的 gate 接口；`processExtractionQueue` 在 provider 返回后、stage/complete 前再用 `isPaused` 检查一次并 release claim，避免“关闭后仍落 stage”。
 
 ### 遗忘路径
+
+笔记以已有的 `id` 标识，v12 的 `meta` 保存最新内容指纹、替代的旧版本与失效时间。显式纠正按提交批次关联。规则写入器只替换能精确定位到自己先前写入的笔记或会话原文，其他语义编辑交给模型。
+
+应用 forget、update 或已应用笔记的新版本时，取前后手册的差异，对消失的事实条目按原引用文件记录摘要指纹。再投影时屏蔽同一来源中规范化后完全一致的行。原始阶段数据仍在 SQLite。无来源文本、同义改写、其他独立来源和历史副本需要单独核对。模型同时移除其他条目也会影响这批来源的投影。
+
+硬删除以已发布手册为起点，移除仅引用目标的块和混合块内的目标引用。上述失效操作及硬删除都会用剩余手册重建最小路由摘要。原有自由文本画像不再保留。硬删除若无法满足预算和原有长度约束，清空摘要，等待后续初始化。操作提交前的手册及摘要快照保留用于核查，恢复工具拒绝恢复这些版本。
 
 ```
 prune（引擎内自动执行，无 CLI；两阶段、可恢复）：

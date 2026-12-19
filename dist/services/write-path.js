@@ -66,6 +66,7 @@ export const NON_WRITE_OTHER_ACTIONS = new Set([
     "consolidate.capacity_repair",
     "consolidate.capacity_repaired",
     "consolidate.capacity_soft",
+    "consolidate.review",
     "consolidate.oversized",
     "prune.failed",
     // Restore/recovery rows that are inspection, refusal, or bookkeeping (see

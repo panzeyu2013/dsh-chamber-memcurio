@@ -27,12 +27,17 @@ export interface SessionState {
     touchedFiles: Set<string>;
     summary?: string;
     compacted: boolean;
-    evidence: EvidenceInput[];
+    sequence: number;
+    evidence: Array<EvidenceInput & {
+        sequence: number;
+    }>;
     /** Latest evidence for each message part. Stream updates replace the same
      * part instead of appending a stale first fragment forever. */
     messageEvidence: Map<string, {
         messageId?: string;
-        item: EvidenceInput;
+        item: EvidenceInput & {
+            sequence: number;
+        };
     }>;
     messageRoles: Map<string, EvidenceInput["kind"]>;
 }

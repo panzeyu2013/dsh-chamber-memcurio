@@ -1,6 +1,8 @@
+import { memoryVisibility } from "./visibility.js";
+import { NOTE_DIR, visibleNotes } from "./adhoc.js";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { auditRecoveryDegrade } from "./generation.js";
 import { isReadFaceRecoveryPending } from "./inject.js";
@@ -147,6 +149,14 @@ export async function listMemory(
     entries = [];
   }
 
+  if (entries.some((entry) => entry.path.split(sep).join("/").startsWith(NOTE_DIR))) {
+    const allowed = new Set((await visibleNotes(root)).map((note) => NOTE_DIR + note.filename));
+    entries = entries.filter((entry) => {
+      const path = entry.path.split(sep).join("/");
+      return !path.startsWith(NOTE_DIR) || allowed.has(path);
+    });
+  }
+
   const startIndex = opts.cursor === undefined ? 0 : Number.parseInt(opts.cursor, 10);
   if (!Number.isInteger(startIndex) || startIndex < 0) {
     throw new Error(`invalid cursor: ${JSON.stringify(opts.cursor)} (must be a non-negative integer)`);
@@ -201,11 +211,17 @@ export async function readMemory(
   if (!meta.isFile()) {
     throw new Error(`memory path is not a file: ${JSON.stringify(opts.path)}`);
   }
+  const canonical = displayRel(root, resolved).split(sep).join("/");
+  const note = canonical.startsWith(NOTE_DIR)
+    ? (await visibleNotes(root, canonical.slice(NOTE_DIR.length)))[0]
+    : undefined;
+  if (canonical.startsWith(NOTE_DIR) && !note) throw new Error("memory note is unavailable");
   const start = Math.max(1, opts.lineOffset ?? 1);
   let content: string;
   let truncated: boolean;
   let scanCapped = false;
-  if (meta.size > MAX_WORKSPACE_FILE_BYTES) {
+  const visibility = memoryVisibility(root);
+  if (!note && meta.size > MAX_WORKSPACE_FILE_BYTES) {
     // A6: a hand-edited >1 MiB file must not wedge the read face. Stream a
     // bounded line window out of it (the same line semantics as the small-file
     // path) instead of throwing on every read.
@@ -221,11 +237,11 @@ export async function readMemory(
     // A capped scan cannot prove the line does not exist beyond the 8 MiB
     // prefix. Return an empty, explicitly truncated window instead of
     // misreporting the file length (review r16 P2-1).
-    content = window.lines.join("\n");
+    content = visibility.filter(canonical, window.lines.join("\n"), start);
     truncated = window.truncated;
   } else {
-    const raw = readFileSync(resolved, "utf-8");
-    const lines = raw.split("\n");
+    const raw = note?.content ?? readFileSync(resolved, "utf-8");
+    const lines = visibility.filter(canonical, raw).split("\n");
     if (start > lines.length) {
       throw new Error(`line offset ${start} exceeds file length`);
     }

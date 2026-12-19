@@ -18,12 +18,10 @@
  *   to the lexical backend and the caller audits `search.backend_fallback`; a
  *   search must never fail just because its accelerator did.
  *
- * Both backends also scan unapplied ad-hoc notes: those are dynamic DB content,
- * not workspace files, and a note the agent just wrote must be findable before
- * the next consolidation folds it into MEMORY.md. Revoked notes are NOT
- * candidates (B7: a tombstoned note is permanently out of the merge pipeline).
+ * Both backends include current, readable pending remember files. The
+ * database decides eligibility, the sanitized file supplies the body.
  */
-import { existsSync } from "node:fs";
+import { visibleNotes } from "./adhoc.js";
 
 import { Index } from "./db.js";
 import { lenientFileStat } from "./lenient.js";
@@ -104,35 +102,6 @@ export interface CollectedCandidates extends CandidateCollection {
   backend: SearchBackendKind;
   /** Present when an `fts5` attempt threw and the lexical backend answered. */
   fallback?: SearchBackendFallback;
-}
-
-/** Unapplied, non-revoked ad-hoc notes from the state DB. A bare or unreadable
- *  store simply has none — search must keep working on a workspace with no
- *  index. The two predicates are the ONE pending definition: applied notes are
- *  already in the handbook (double-reporting them would double-count) and
- *  revoked notes are permanently out of the pipeline (B7).
- *
- *  A store with no `index.sqlite` has no notes either, and opening one to find
- *  that out would CREATE and migrate the derived index from a pure read path
- *  (P2-3: the lexical backend is the default, so every search paid that write).
- *  `Index.create` only runs when the store already exists. */
-async function pendingNotes(root: string): Promise<Array<{ filename: string; content: string }>> {
-  if (!existsSync(indexDb(root))) {
-    return [];
-  }
-  try {
-    const idx = await Index.create(indexDb(root));
-    try {
-      return idx
-        .noteList()
-        .filter((note) => !note.applied && note.revokedAt === null)
-        .map((note) => ({ filename: note.filename, content: note.content }));
-    } finally {
-      idx.close();
-    }
-  } catch {
-    return [];
-  }
 }
 
 /** Occurrences of one term in an already lowercased line (non-overlapping
@@ -257,7 +226,7 @@ async function collectLexical(root: string, query: SearchQuery, budgets: SearchB
   // be findable before the next consolidation folds it into MEMORY.md (the
   // workspace scan cannot see it — notes live outside searchableRels). They
   // share the same per-call budgets, so a poisoned store cannot bypass them.
-  for (const note of scanCapped ? [] : await pendingNotes(root)) {
+  for (const note of scanCapped ? [] : await visibleNotes(root)) {
     const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
     const noteBytes = utf8ByteLength(note.content);
     if (scannedBytes + noteBytes > budgets.maxScanBytes) {
@@ -385,7 +354,7 @@ async function collectFts5(root: string, query: SearchQuery, budgets: SearchBudg
     let noteLines = 0;
     let notesCapped = false;
     const notesStartedAt = Date.now();
-    for (const note of await pendingNotes(root)) {
+    for (const note of await visibleNotes(root)) {
       const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
       const bytes = utf8ByteLength(note.content);
       if (noteBytes + bytes > budgets.maxScanBytes) {

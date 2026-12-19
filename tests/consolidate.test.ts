@@ -371,6 +371,8 @@ describe("RuleConsolidateProvider", () => {
     expect(plan.notes[0]?.content).toBe("编辑后的内容");
     await runConsolidation(dir, new RuleConsolidateProvider(), { execute: true });
     expect(readWorkspaceText(dir, "MEMORY.md")).toContain("编辑后的内容");
+    expect(readWorkspaceText(dir, "MEMORY.md")).not.toContain("第一次内容");
+    expect((await planConsolidation(dir)).notes).toHaveLength(0);
   });
 
   test("a deleted note file is skipped, not re-merged as empty content", async () => {
@@ -631,9 +633,9 @@ describe("RuleConsolidateProvider", () => {
 
     await runConsolidation(dir, new RuleConsolidateProvider(), { execute: true, config: { maxInputs: 2 } });
     // The file and its MEMORY.md block survive the batch that excluded B.
-    expect(readWorkspaceText(dir, `rollout_summaries/${bFilename}`)).toContain("b recap updated");
+    expect(readWorkspaceText(dir, `rollout_summaries/${bFilename}`)).toBe("b recap\n");
     expect(readWorkspaceText(dir, "MEMORY.md")).toContain("Task Group: b");
-    expect(loadBaseline(dir)[`rollout_summaries/${bFilename}`]).toContain("b recap updated");
+    expect(loadBaseline(dir)[`rollout_summaries/${bFilename}`]).toBe("b recap\n");
   });
 
   test("no-op when nothing changed", async () => {
@@ -1160,11 +1162,14 @@ describe("runConsolidation", () => {
         } finally {
           idx.close();
         }
-        return { edits: [], report: "revoked", rejected: [], completed: true, consumedNoteFilenames: [note.filename] };
+        return {
+          edits: [{ rel: "MEMORY.md", content: "# Task Group: ad hoc (memcurio remember)\n\n- " + note.content }],
+          report: "revoked", rejected: [], completed: true, consumedNoteFilenames: [],
+        };
       },
     };
-    const run = await runConsolidation(dir, provider, { execute: true });
-    expect(run.result?.completed).toBe(true);
+    await expect(runConsolidation(dir, provider, { execute: true })).rejects.toThrow(/inputs changed/);
+    expect(readWorkspaceText(dir, "MEMORY.md")).not.toContain(note.content);
     const idx = await Index.create(indexDb(dir));
     try {
       const row = idx.noteGet(note.id);
@@ -1172,7 +1177,6 @@ describe("runConsolidation", () => {
       // contradict it by writing applied = 1.
       expect(row?.revokedAt).not.toBeNull();
       expect(row?.applied).toBe(false);
-      expect(idx.auditRecent(20).map((entry) => String(entry.action))).toContain("adhoc.skip");
     } finally {
       idx.close();
     }
@@ -1224,7 +1228,7 @@ describe("runConsolidation", () => {
     expect(existsSync(join(resourcesDir, "2020-01-01T00-00-00-old.md"))).toBe(true);
   });
 
-  test("a failed provider leaves the materialized inputs and the pending stage row for the retry", async () => {
+  test("a failed provider leaves new inputs private and the stage row pending for retry", async () => {
     await stageSession(dir, snapshot, new Provider(stage1({})));
     const artifactFilename = artifactFilenameForId(artifactIdForRolloutKey("test|s1"));
     const failedProvider = {
@@ -1239,13 +1243,10 @@ describe("runConsolidation", () => {
       },
     } as unknown as ConsolidateProvider;
     await expect(runConsolidation(dir, failedProvider, { execute: true })).rejects.toThrow(/did not complete/);
-    // Codex parity (sync_workspace_inputs): phase-2 inputs are on disk before
-    // the provider runs, so the model and provenance validation share one view.
-    expect(readWorkspaceText(dir, "raw_memories.md")).toContain("SQLite FTS5 trigram works");
-    expect(readWorkspaceText(dir, `rollout_summaries/${artifactFilename}`)).toContain("# recap");
-    // …and a failed run commits nothing: no selection, no baseline advance.
+    expect(readWorkspaceText(dir, "raw_memories.md")).toBe("");
+    expect(readWorkspaceText(dir, "rollout_summaries/" + artifactFilename)).toBe("");
     expect(loadBaseline(dir)["raw_memories.md"]).toBeUndefined();
-    expect(hasWorkspaceChanges(dir)).toBe(true);
+    expect(hasWorkspaceChanges(dir)).toBe(false);
     expect(readWorkspaceText(dir, "MEMORY.md")).toBe("");
     const idx = await Index.create(indexDb(dir));
     try {
@@ -1263,13 +1264,14 @@ describe("runConsolidation", () => {
     // Regression: provenance validation checked the on-disk workspace while the
     // provider read a virtual overlay, so every citation of a freshly staged
     // rollout summary was rejected as "does not exist" and the run degraded to
-    // the rule provider (leaving memory empty). Inputs are materialized now.
+    // the rule provider (leaving memory empty). Both must use the same overlay.
     await stageSession(dir, snapshot, new Provider(stage1({})));
     const artifactFilename = artifactFilenameForId(artifactIdForRolloutKey("test|s1"));
     let sawFile = false;
     const provider: ConsolidateProvider = {
       name: "model-test",
-      async consolidate(): Promise<ConsolidateResult> {
+      async consolidate(input): Promise<ConsolidateResult> {
+        expect(input.workspace["rollout_summaries/" + artifactFilename]).toContain("# recap");
         sawFile = existsSync(join(dir, "memory", "rollout_summaries", artifactFilename));
         return {
           edits: [
@@ -1285,7 +1287,8 @@ describe("runConsolidation", () => {
       },
     };
     const run = await runConsolidation(dir, provider, { execute: true });
-    expect(sawFile).toBe(true);
+    expect(sawFile).toBe(false);
+    expect(readWorkspaceText(dir, "rollout_summaries/" + artifactFilename)).toContain("# recap");
     expect(run.applied).toBe(true);
     expect(readWorkspaceText(dir, "MEMORY.md")).toContain("fts works");
   });

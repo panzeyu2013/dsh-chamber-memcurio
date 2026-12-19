@@ -66,7 +66,7 @@ Full detail: [architecture.md](architecture.md); behavior contract: [contract.md
 
 ## Quick start
 
-Version 0.0.18 targets DSH `0.3.0-alpha.1` and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-alpha.1 require `^24.22.3 || >=26.13.1`.
+The development build targets [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-rc.4 require `^24.22.3 || >=26.13.1`.
 
 Install the release tarball below and restart the instance. Existing v12 memory stores require no migration.
 

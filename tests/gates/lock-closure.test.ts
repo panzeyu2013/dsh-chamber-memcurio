@@ -41,15 +41,15 @@ test("every dsh package in the lockfile is the manifest's supported host version
 
 test("the cordis ecosystem in the lockfile matches the supported host", () => {
   const expected: Record<string, string> = {
-    cordis: "4.2.0-alpha.4",
-    "cordis-plugin-loader": "1.2.0-alpha.4",
-    "cordis-plugin-group": "1.2.0-alpha.4",
-    "cordis-plugin-include": "1.2.0-alpha.4",
-    "cordis-plugin-timer": "1.3.0-alpha.4",
+    cordis: "4.2.1",
+    "cordis-plugin-loader": "1.2.1",
+    "cordis-plugin-group": "1.2.1",
+    "cordis-plugin-include": "1.2.1",
+    "cordis-plugin-timer": "1.3.1",
   };
   for (const [pkg, version] of Object.entries(expected)) {
     expect([pkg, [...new Set(versionsOf(pkg))]]).toEqual([pkg, [version]]);
   }
-  expect([...new Set(versionsOf("schemastery"))].sort()).toEqual(["3.19.0", "3.20.0-alpha.4"]);
-  expect([...new Set(versionsOf("cosmokit"))].sort()).toEqual(["1.10.0-alpha.4", "1.9.0"]);
+  expect([...new Set(versionsOf("schemastery"))].sort()).toEqual(["3.20.1"]);
+  expect([...new Set(versionsOf("cosmokit"))].sort()).toEqual(["1.10.1"]);
 });

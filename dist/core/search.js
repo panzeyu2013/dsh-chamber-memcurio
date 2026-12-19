@@ -1,3 +1,4 @@
+import { memoryVisibility } from "./visibility.js";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import { Index } from "./db.js";
 import { auditRecoveryDegrade } from "./generation.js";
@@ -380,7 +381,10 @@ export async function searchMemory(root, query, topK, opts = {}) {
     blocked = collection.blocked;
     const { candidates, documentFrequency, lineCount } = collection;
     const groups = new Map();
+    const { visible, historical } = memoryVisibility(root);
     for (const candidate of candidates) {
+        if (!visible(candidate.rel, candidate.line, candidate.text))
+            continue;
         let score = 0;
         for (const [word, count] of candidate.counts) {
             const df = documentFrequency.get(word) ?? 1;
@@ -389,13 +393,17 @@ export async function searchMemory(root, query, topK, opts = {}) {
         if (phrase !== "" && candidate.text.toLowerCase().includes(phrase)) {
             score += PHRASE_SCORE_BONUS;
         }
-        const dedupeKey = candidate.text.trim().toLowerCase();
+        const archived = historical(candidate.rel, candidate.line);
+        const text = archived ? "[historical] " + candidate.text : candidate.text;
+        if (archived)
+            score *= 0.8;
+        const dedupeKey = text.trim().toLowerCase();
         if (dedupeKey === "")
             continue;
         const existing = groups.get(dedupeKey);
         if (existing === undefined) {
             groups.set(dedupeKey, {
-                text: candidate.text,
+                text,
                 primary: { rel: candidate.rel, line: candidate.line },
                 locators: [{ rel: candidate.rel, line: candidate.line }],
                 relSet: new Set([candidate.rel]),

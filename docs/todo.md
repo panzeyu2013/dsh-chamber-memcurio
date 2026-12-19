@@ -24,7 +24,7 @@
 - [ ] **DSH lifecycle 覆盖**：resume、compaction、多 workspace 并发、DSH rc 升级兼容性的 smoke（并入 R1 的 E2E 脚本）。
 - [ ] **宿主矩阵剩余版本**按 [SUPPORTED_HOSTS](../scripts/compat-hosts.ts) 取样。0.2.3-alpha.1 与 alpha.3 未单独启动验证，后续按接口差异补样。
 - [ ] **非 web profile**：兼容矩阵只 boot `web`；headless/sdk/minimal 组合（无 webserver/settings）未进矩阵，插件在这些组合的理论路径见 `cordis.patch.yml` 的 inject。
-- [ ] **矩阵 Node 覆盖**当前在 Node 24 验证宿主，0.2.3-alpha 和 0.3.0-alpha.1 支持的 Node 26.13.1 及以上版本尚未纳入矩阵。
+- [ ] **矩阵 Node 覆盖**当前在 Node 24 验证宿主，0.2.3-alpha 和 0.3.0-rc.4 支持的 Node 26.13.1 及以上版本尚未纳入矩阵。
 - [ ] **矩阵布局保真度**当前由 pnpm 完成插件安装门禁，npm 安装目标版本的宿主依赖。尚需单独验证全程使用 pnpm-hoisted 布局的 profile。
 - [ ] **记忆工作台（M0）**：按 [ui.md](ui.md) 的标题栏单按钮入口、三面一轴、注入模拟器、跨 store 只读切换、对话即写面、⭐ 两层分离；在已实测的 shipped 面（`client/ui` 的 store/transport/wire、`settings` 面板）上组装（预 S0 view-model 脚手架已删除）。
 - [ ] **真实 DSH Web 人工确认**：会话内 header 入口、chamber 网关代理链路（index 缓存 / SSE 透传）复测，以及 Settings 面（记忆 ON/OFF 首行只读/不可用态、布尔开关行与输入控件样式、`settings.action` 导航行书页标记——rc.2 起客户端注入包随宿主版本整体更新（rc.2=rc.3），rc.3 未实机复核）；注入转录行与指南行的实际渲染（注入行自 DSH 0.2.2-rc.2 起由宿主渲染「上下文注入」行，插件只保留指南行的自定义 chat node kind；rc.3 未实机复核，需确认行位置/折叠与助手 turn 分组；兼容探针只覆盖启动与 HTTP 路由，不覆盖浏览器渲染）。

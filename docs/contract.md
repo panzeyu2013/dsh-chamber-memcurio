@@ -454,9 +454,7 @@ executeRestore 的写路径全部在 `withWorkspaceWriteLease` 内（与 Phase 2
 restore **不**推进 `.baseline`、不写 generation marker：恢复后的字节等价一次手工编辑，下一次整合按 diff 重新折入。
 history 目录与条目必须是真实文件（目录/条目符号链接、越出 store 的 realpath 一律 `unsafe-history`；读取用 `O_NOFOLLOW` + 1 MiB 上限）。
 
-history 的边界（契约）：环只覆盖 `MEMORY.md` / `memory_summary.md`。rollout 证据的删除副本在 `state/pruned` 归档 + `prune_ledger`，
-不在 history 里；因此回退一份引用已删证据的旧手册会被 provenance 阻断（`provenance-blocked`，A8 既有语义，有意为之）。但 provenance 只覆盖 `MEMORY.md`：`memory_summary.md` 没有 citation 可校验（`RestoreProvenance.checked=false`），回退 `origin=purge` 的 summary 条目会把摘要内容原样写回——硬删除承诺只在 `MEMORY.md` 的 citation 层成立，`state/history`/`state/pruned` 本身是保留期受限的副本。
-回退一次坏整合/硬 purge 的操作方式 = `memcurio-restore list|plan|apply` 选择 `origin=consolidate|purge` 的条目；history 字节若命中注入扫描，apply 默认 `injection-blocked`，需 `--allow-unsafe` 并审计 `restore.applied_unsafe`。
+历史环只覆盖 `MEMORY.md` 和 `memory_summary.md`。运维回退先检查源时间戳是否晚于 `meta.memory_invalidated_at`。硬删除、已落实的 forget/update 和已应用笔记修订在提交事务中更新此值。两个文档在截止时间及以前的版本都返回 `provenance-blocked`。手册仍需验证引用。旧库中未记录截止时间的历史版本沿用原校验。历史与剪枝目录中的保留副本仍可供运维核查。
 
 ### src/core/security-ledger.ts（G4，哈希链安全账本）
 
@@ -773,23 +771,25 @@ export interface ConsolidatePlan {
   prunedArtifactRels?: string[];      // commit 成功后才物理删除的 rollout_summaries/ rel（A2 outbox；sync 阶段不删）
   keepSetDegraded?: boolean;          // 手册存在但读不全：本轮不得按 citation/孤儿做任何破坏性剪枝（R1T-3）
   artifacts: Record<string, string>;  // 同步后预期的 raw_memories.md + rollout_summaries/<codex 式文件名>.md 内容
-  notes: AdHocNoteRow[];              // 未应用 notes（plan 默认 adopt=false/settle=false，纯只读）
-  diff: WorkspaceDiff[];              // baseline vs artifacts（空 = 无变更）
+  notes: AdHocNoteRow[];              // 待处理笔记，含已应用后被修改的版本
+  pendingRollouts?: string[];        // 本轮待审来源文件名，独立于 diff
+  diff: WorkspaceDiff[];              // baseline vs artifacts（空时仍可能有待确认版本）
   preview: string;                    // 人类可读 dry-run 预览
   changed: boolean;
 }
 export async function planConsolidation(root: string, cfg?: Partial<PipelineConfig>,
-  opts?: { adopt?: boolean; settle?: boolean }): Promise<ConsolidatePlan>
+  opts?: { adopt?: boolean; settle?: boolean; reviewBytes?: number }): Promise<ConsolidatePlan>
   // 纯计算不写盘：选行（stageSelectRows→projection byte cap）→ keep-set（currentMemoryKeepSet，lenient 读）→ 渲染 artifacts → diff。
   // artifacts 为每个仍在窗口内的行（含 maxInputs 外的 pending）保留 summary 文件；被 citation 引用但没有 stage 行的现存文件也保留（A3）。
   // 删除候选只进 prunedArtifactRels，sync 阶段不 unlink；oversized/unreadable 手册使 keep-set degraded，本轮不做破坏性剪枝。
 export function syncArtifacts(root: string, plan: ConsolidatePlan, scope: GenerationScope,
   recovery: GenerationRecoveryOptions): void
-  // codex sync_workspace_inputs：经 generation 协议把 raw_memories.md/新增 summary 与 baseline 目标写到磁盘，
-  // 让 provider 与 provenance 校验看到同一份文件；只发布新增/更新，plan-pruned 文件保持原状（A2：删除由 commit
-  // outbox 在 COMMIT 后执行）。该同步没有自己的 DB 提交，apply 成功后立即 discard（崩溃 → prepared 回滚）。
+  // 显式修复工具。普通整合使用内存候选视图，校验成功后一次发布。
 export interface ConsolidateInput {
-  workspace: Record<string, string>;   // 当前磁盘状态（含 MEMORY_DOCS 与 rollout_summaries 全部 .md）+ 虚拟 phase2_workspace_diff.md
+  workspace: Record<string, string>;   // 已发布内容 + 候选证据 + 本轮有效笔记 + 虚拟 diff
+  pendingRollouts?: string[];
+  previousNotes?: Record<string, string>;  // 仅供规则写入器匹配旧正文
+  previousRaw?: string;
   diff: WorkspaceDiff[];
   notes: AdHocNote[];
   memoryRoot: string;                  // 仅提示用
@@ -802,6 +802,8 @@ export interface ConsolidateResult {
   edits: ConsolidateEdit[];            // 模型提出的文件改写（引擎校验后）
   report: string;                      // 模型/规则输出的总结
   rejected: Array<{ rel: string; reason: string }>;
+  consumedNoteFilenames?: string[];
+  skippedRollouts?: string[];
   completed?: boolean;                  // false = provider failure/loop exhaustion; no edits may commit
 }
 export interface ConsolidateProvider {
@@ -812,11 +814,11 @@ export class RuleConsolidateProvider implements ConsolidateProvider {}
   // 确定性规则整合（无模型部署模式/测试后端），规则：
   // 1) 对每张待合并 note：remember → 追加到 MEMORY.md 的 "# Task Group: ad hoc (memcurio remember)" 块（无则建）的 "## Reusable knowledge" 下一条 "- <content>"（内容去重，幂等）；
   //    forget/update → 忽略并保持 pending（report 注明 needs an LLM provider）；规则整合器不做任何机械删除；
-  // 2) raw_memories 增量：对 artifacts.raw_memories.md 中新增（即 diff 的 add 行）的每个 "### Task N" 段，按 task_group 归入 "# Task Group: <task_group>" 块（无则建），
+  // 2) raw_memories 增量：对 artifacts.raw_memories.md 中新增（按本轮待审来源读取完整 raw 段）的每个 "### Task N" 段，按 task_group 归入 "# Task Group: <task_group>" 块（无则建），
   //    保留原结构（Preference signals/Reusable knowledge/Failures/References 原样抄入）；块头带 applies_to: cwd=<raw_memory.cwd> 与 scope；
   //    段解析适配 codex 式 "# Raw Memories" 头 + "## Rollout `key`" 段 + updated_at/rollout_summary_file 元数据行；
   //    diff 碎片（段头缺失）由 pendingSlug 兜底；只有 body 真正开始（见过标题行）的块才成立，
-  //    纯 frontmatter 碎片不得产出幻影块抢占 citation；citation 引用已存在 → 跳过（不重复追加）；
+  //    纯 frontmatter 碎片不得产出幻影块抢占 citation；已有引用只在旧段仍与上次规则输出一致时原位替换；
   // 3) 剪除清理：MEMORY.md 中引用已剪除 rollout_summary 文件名的块（rollout_summary_files 行只含已删文件）整块删除；
   // 4) memory_summary.md：缺失或首行不是 v1 → 重建最小结构（v1 / User Profile（无档案占位）/ User preferences（空）/ General Tips（空）/ What's in Memory（列出 MEMORY.md Task Group 标题，行数由预算推导 ≤ summaryIndexMaxLines））；
   //    存在且 v1：索引段只在「缺失 / 引擎自产行不再覆盖全部组 / 超过行数上界」时重建，模型写的主题式索引原样保留（避免 rule 路径每轮抹掉）；
@@ -826,9 +828,9 @@ export class RuleConsolidateProvider implements ConsolidateProvider {}
   //    deferredNoteFilenames；runner 审计 consolidate.capacity_soft 并写 meta consolidation_deferred_notes，status/API 可见。
 export class LlmLoopConsolidateProvider implements ConsolidateProvider {}
   // name = "llm-loop"；constructor(steps?, channel?, runBudgetMs?, promptBudgetBytes?)：每步 channel.agent（**宿主原生 tool calling**：provider tools 字段 + tool-call/tool-result 消息）跑工具循环；无 agent（结构性无 tool calling）→ engine 预判并直接使用 Rule（审计 consolidate.fallback）；其余失败 → completed=false 零提交、退避重试
-  // 工具循环：channel.agent(system, transcript, tools, signal) → 真实 tool calls（read/list 即时执行，write 暂存 edits 待提交校验后应用，call id 关联结果消息）；工具 schema：read_file{rel,offset?,limit?} / write_file{rel,content} / list_files{} / finish{report,applied_notes}；文本里写 JSON 的模拟协议已移除；
+  // 工具循环：channel.agent(system, transcript, tools, signal) → 真实 tool calls（read/list 即时执行，write 暂存 edits 待提交校验后应用，call id 关联结果消息）；工具 schema：read_file{rel,offset?,limit?} / write_file{rel,content} / list_files{} / finish{report,applied_notes?,skipped_rollouts?}；文本里写 JSON 的模拟协议已移除；
   // 输入外置（codex 同构）：workspace diff 渲染为虚拟文件 phase2_workspace_diff.md——artifact（raw_memories.md、
-  // rollout_summaries/*）正文只给状态索引行，正文由 read_file 从磁盘读；可编辑文档（MEMORY.md/memory_summary.md/skills）
+  // rollout_summaries/*）正文只给状态索引行，正文由 read_file 从候选工作区读；可编辑文档（MEMORY.md/memory_summary.md/skills）
   // 仍内联正文；上限 PHASE2_DIFF_READABLE_BYTES = min(4 MiB, READ_FILE_TOTAL_BYTES_PER_RUN - READ_FILE_RESERVED_BYTES)
   // （当前 744KB），保证 diff 可在一次 run 的读预算内读完且为待改写文档留出 256KB 保留额度；超出加截断标记；
   // 只存在于 provider 可见 workspace（不落盘、不进 baseline/generation、write_file 不在编辑白名单）；system prompt 只含
@@ -837,6 +839,8 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {}
   // 请求上界：每步前校验 system+messages 总量（MAX_AGENT_HISTORY_BYTES=2.5MB，超限抛 INPUT_BUDGET_EXCEEDED）；单 run 累计 read_file 结果上限
   // READ_FILE_TOTAL_BYTES_PER_RUN=1MB（超出返回 "read budget exhausted" 工具结果，逼模型收敛）；read_file 页首/页尾均对齐 UTF-8 码点边界；
   // 变更非空时 finish 前必须已 read_file 过 phase2_workspace_diff.md：盲 finish 被拒绝并提示，防止"该更新却 no-op 静默跳过"；
+  // LLM 待审批次按摘要预算和 16 条上限选择。每条先完整交付摘要或 raw 段，跨轮累计连续字节。
+  // 已修改的 Task Group 引用该来源，或 finish.skipped_rollouts 明确跳过。未读完、同轮读取、预算截断均不能确认。
   // 竞争：planning/provider 期间输入变化抛 ConsolidationContentionError（engine 记 consolidate.auto_contended，不计失败/不排退避）；
   // 无路由：ProviderNotConfiguredError → engine 记 consolidate.auto_unavailable 并等待下一次用户活动（不写 failed/attempts/retry_at）；
   // 宿主/调用方 abort → WorkerAbortedError（kind=aborted）：engine 不写失败、不排退避、不烧抽取 attempt；
@@ -918,8 +922,8 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
   // execute=true：
   //   1) 取 workspace lease → recoverPendingGenerations（无法证明安全 → RecoveryPendingError 中止；engine park kind=recovery，不烧 attempts）
   //   2) drainPruneOutbox（上次崩溃遗留的删除）→ detectOversizedManagedDocs（>1MiB：审计 consolidate.oversized 并抛 WorkspaceOversizedError → blocked(capacity)）
-  //   3) 两次 plan（adopt/settle=true）+ stage revision 校验 → 空工作早退（diff/notes/pruned 全空且摘要合规/已初始化；租约在 finally 释放）
-  //   4) syncArtifacts → scanPrunableResources（只扫描；候选进 prompt）→ provider（输入外置 + 虚拟 phase2_workspace_diff.md + 预算）
+  //   3) plan（adopt/settle=true）+ stage revision 校验 → 空工作早退（diff/notes/pruned/pendingRollouts 全空且摘要合规/已初始化；租约在 finally 释放）
+  //   4) 建立候选视图 → scanPrunableResources（只扫描；候选进 prompt）→ provider（输入外置 + 虚拟 phase2_workspace_diff.md + 预算）
   //   5) provider 返回后：revision/lease 复查 → INIT 摘要兜底 → 结构修复/预算收紧（只丢引擎 index 行，不丢 MEMORY.md 块）
   //      → keep-set（provider 写后的 MEMORY.md）→ validateEdits（provenance 用最终删除集；增长超硬上限 → CapacityError）
   //      → prepare/apply generation（after 侧）
@@ -993,7 +997,7 @@ export async function collectCandidates(root, query, budgets, requested = DEFAUL
 - lexical：全 workspace 词法扫描，任意 ASCII 中缀子串都能命中（原行为）。
 - fts5：从派生索引取候选——小写词 token 用**前缀**匹配（"deploy" 命中 "deployment"）、相邻 CJK bigram 匹配二字词；候选集对 CJK bigram 与 ASCII 前缀是 lexical 的超集，但**故意不复现**任意 ASCII 中缀召回，所以默认不切。
 - 覆盖不足即回退而不是给子集：查询词无法被索引语法表示（如混排 "第2章"）、query clause 超过 `MAX_GRAM_TOKENS_PER_QUERY=128`、MATCH 候选超过 `SEARCH_INDEX_MAX_CANDIDATES=20_000`、或 MATCH 后的取数/重排超过 `budgets.maxScanMs` 时抛 `SearchIndexCoverageError`，由 `collectCandidates` 回退 lexical；候选上限用**一次** `LIMIT MAX+1` 的 MATCH 判定（第 MAX+1 行存在＝超限，恰好 20k 行仍从索引作答；不再另跑全量 `count(*)` MATCH 计数），重排阶段每 256 行采样一次墙钟预算，超预算按同一 fallback 回退、绝不返回部分候选集；文档频率用与 lexical 相同「字面出现次数」在候选行上重算（多字 CJK 词的 df 不会被单 bigram 虚增）。
-- 两个后端都扫未应用 note（`pending:true`）；revoked note 不是候选（B7）。lexical 后端在 store 没有 `index.sqlite` 时直接视为无 pending note（不打开/迁移派生库——读路径不写）；已有 store 仍照常读未应用 note。
+- 两个后端只公开待应用、可读且安全的 remember 笔记（`pending:true`）；revoked note 不是候选（B7）。lexical 后端在 store 没有 `index.sqlite` 时直接视为无 pending note（不打开/迁移派生库——读路径不写）；已有 store 仍照常读未应用 note。
 
 ### src/core/search-index.ts（B5，FTS5 派生索引）
 

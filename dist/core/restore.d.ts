@@ -30,6 +30,8 @@ export interface RestoreHistoryEntry {
     sha256: string;
 }
 export interface RestoreProvenance {
+    /** The snapshot predates a committed deletion/correction. */
+    invalidatedAt?: string;
     /** False for memory_summary.md: its routing lines cite Task Groups, not
      *  rollout files, so there is nothing to verify (restore still binds the
      *  source hash and the CAS). */

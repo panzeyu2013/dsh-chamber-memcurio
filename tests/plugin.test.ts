@@ -7,7 +7,7 @@ import { ToolCallId, createUserMessage } from "@deepseek-ai/dsh-llm";
 import { SessionSeq } from "@deepseek-ai/dsh-session";
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
 
-import { SUPPORTED_HOSTS } from "../scripts/compat-hosts.js";
+import { DEVELOPMENT_HOST, SUPPORTED_HOSTS } from "../scripts/compat-hosts.js";
 import { createLiveSession, createTestHost, disposeTestHost, executeOne, prepareSession } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
 import { Index } from "../src/core/db.js";
@@ -76,6 +76,18 @@ const compactionEnd = (id: ReturnType<typeof CompactionId>, seq: number, error?:
 });
 
 describe("DSH plugin contract", () => {
+  test("all development DSH packages and the CI matrix follow the anchored host", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      devDependencies: Record<string, string>;
+    };
+    const packages = Object.entries(manifest.devDependencies).filter(([key]) => key.startsWith("@deepseek-ai/dsh-"));
+    expect(packages.length).toBeGreaterThan(0);
+    expect([...new Set(packages.map(([, version]) => version))]).toEqual([DEVELOPMENT_HOST]);
+    expect(SUPPORTED_HOSTS.at(-1)).toBe(DEVELOPMENT_HOST);
+    const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    for (const version of SUPPORTED_HOSTS) expect(workflow).toContain("          - " + version);
+  });
+
   test("publishes an activatable bundle manifest", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
       dsh?: { bundle?: { patch?: string } };

@@ -168,3 +168,12 @@ export interface NoteCompactionResult {
  * same split as notes.revoked (core audit → api/CLI ledger mirror).
  */
 export declare function compactRevokedNotes(root: string, options: CompactRevokedNotesOptions): Promise<NoteCompactionResult>;
+export declare const NOTE_DIR = "extensions/ad_hoc/notes/";
+/** Read exactly the revision that is eligible to reach the model. */
+export declare function safeNoteText(root: string, filename: string): string | undefined;
+/** User requests to forget/update and archived files are operator records.
+ * Only pending remember facts are public, and their file wins over the row. */
+export declare function visibleNotes(root: string, filename?: string): Promise<Array<{
+    filename: string;
+    content: string;
+}>>;

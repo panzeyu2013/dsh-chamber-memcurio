@@ -635,16 +635,13 @@ describe("--backend A/B switch", () => {
     }
   });
 
-  test("v2 fts5 --no-gate keeps recall parity, reports fail, and exits 0", () => {
+  test("v2 fts5 keeps recall parity and passes the token gate", () => {
     const outDir = join(temp.root("memcurio-eval-v2-fts5-"), "report");
-    const result = runHarness(["--quality-dir", qualityDirV2, "--suite", "retrieval-v2", "--backend", "fts5", "--no-gate", "--quiet", "--out", outDir]);
-    // --no-gate is a report-only contract: exit 0 while report.status records
-    // the regression (the only one is the documented hitTokens delta).
+    const result = runHarness(["--quality-dir", qualityDirV2, "--suite", "retrieval-v2", "--backend", "fts5", "--quiet", "--out", outDir]);
     expect(result.status).toBe(0);
     const report = readReport(outDir);
-    expect(report.status).toBe("fail");
-    expect(report.failures.length).toBeGreaterThan(0);
-    expect(report.failures.every((failure) => failure.includes("hitTokens"))).toBe(true);
+    expect(report.status).toBe("pass");
+    expect(report.failures).toEqual([]);
     const retrieval = suiteOf(report, "retrieval-v2");
     expect(retrieval.extra.backend).toBe("fts5");
     expect(retrieval.metrics.searchBackendFallbacks).toBe(0);

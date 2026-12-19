@@ -281,17 +281,16 @@ describe("note lifecycle", () => {
     }
   });
 
-  test("a pending note whose file became unreadable falls back to the DB row", async () => {
+  test("an unreadable pending file stays pending without replaying stale text", async () => {
     const note = await addAdHocNote(dir, "row fallback text", "remember");
     // Replace the file with a directory of the same name: existsSync passes,
-    // but reading it throws (EISDIR) and the row must be used instead.
+    // but reading it throws (EISDIR) so it cannot be merged.
     const path = join(adHocNotesDir(dir), note.filename);
     rmSync(path, { force: true });
     mkdirSync(path);
     const pending = await pendingAdHocNotes(dir);
-    expect(pending.map((n) => n.id)).toEqual([note.id]);
-    expect(pending[0]?.content).toBe("row fallback text");
-    expect(pending[0]?.applied).toBe(false);
+    expect(pending).toEqual([]);
+    expect((await listAdHocNotes(dir)).find((row) => row.id === note.id)?.applied).toBe(false);
   });
 
   test("filename slug is sanitized and lowercase", async () => {

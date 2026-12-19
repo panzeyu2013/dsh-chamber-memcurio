@@ -3,7 +3,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, unl
 import type { Dirent } from "node:fs";
 import { join } from "node:path";
 
-import { Index } from "./db.js";
+import { Index, isPendingNote } from "./db.js";
 import { indexDb, ensureLayout, adHocNotesDir, resolveWorkspacePath } from "./paths.js";
 import { newEntryId } from "./ids.js";
 import { redactSecrets, sanitizeForInjection } from "./sanitize.js";
@@ -446,22 +446,14 @@ export async function pendingAdHocNotes(root: string, opts?: PendingAdHocNotesOp
       continue;
     }
     if (!row.applied) {
-      // The file is the source of truth for pending notes too (see the applied
-      // branch below): a hand-edited pending note must merge its edited text,
-      // not the stale DB copy, or the old and new text end up merged as two
-      // separate edits. A file that vanished or became unreadable between the
-      // existence check above and this read falls back to the row.
+      // Never substitute the old database copy for missing or unreadable bytes.
       let fileText: string;
       try {
-        fileText = readWorkspaceText(root, `extensions/ad_hoc/notes/${row.filename}`);
+        fileText = readWorkspaceText(root, NOTE_DIR + row.filename);
       } catch {
-        out.push(row);
         continue;
       }
-      if (!fileText.trim()) {
-        out.push(row);
-        continue;
-      }
+      if (!fileText.trim()) continue;
       // The entry-point scan happened when the note was created; a hand edit
       // after that (the file is authoritative) can introduce an injection
       // payload, and the unapplied branch used to only redact it (round-3
@@ -518,7 +510,7 @@ export async function pendingAdHocNotes(root: string, opts?: PendingAdHocNotesOp
     // endless in-place edit. Re-reporting the normalized text also keeps
     // secrets out of the provider input.
     const normalized = redactSecrets(fileText).text.trim();
-    if (normalized !== row.content) {
+    if (normalized && normalized !== row.content) {
       out.push({ ...row, content: normalized });
     }
   }
@@ -915,5 +907,40 @@ export async function compactRevokedNotes(
     return { deleted: deleted.length, bytes, cutoff, retained };
   } finally {
     idx.close();
+  }
+}
+
+export const NOTE_DIR = "extensions/ad_hoc/notes/";
+
+/** Read exactly the revision that is eligible to reach the model. */
+export function safeNoteText(root: string, filename: string): string | undefined {
+  try {
+    if (!noteFilePathLenient(root, filename)) return undefined;
+    const body = readWorkspaceText(root, NOTE_DIR + filename);
+    if (!sanitizeForInjection(body).safe) return undefined;
+    return redactSecrets(body).text.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** User requests to forget/update and archived files are operator records.
+ * Only pending remember facts are public, and their file wins over the row. */
+export async function visibleNotes(root: string, filename?: string): Promise<Array<{ filename: string; content: string }>> {
+  if (!existsSync(indexDb(root))) return [];
+  try {
+    const idx = await Index.create(indexDb(root));
+    try {
+      return idx.noteList().flatMap((row) => {
+        if ((filename !== undefined && filename !== row.filename) ||
+          !isPendingNote(row) || row.kind !== "remember") return [];
+        const content = safeNoteText(root, row.filename);
+        return content ? [{ filename: row.filename, content }] : [];
+      });
+    } finally {
+      idx.close();
+    }
+  } catch {
+    return [];
   }
 }

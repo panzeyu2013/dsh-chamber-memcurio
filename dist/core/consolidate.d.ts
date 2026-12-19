@@ -105,6 +105,7 @@ export interface StageSelection {
 }
 export interface ConsolidatePlan {
     selected: StageSelection[];
+    pendingRollouts?: string[];
     pruned: Array<{
         rolloutKey: string;
         rolloutSlug: string;
@@ -181,19 +182,10 @@ export declare function renderRawMemories(selected: ReadonlyArray<{
 export declare function planConsolidation(root: string, cfg?: Partial<PipelineConfig>, opts?: {
     adopt?: boolean;
     settle?: boolean;
+    reviewBytes?: number;
 }): Promise<ConsolidatePlan>;
-/** Apply the artifact part of a plan to disk (raw_memories.md, rollout
- *  summaries, deletions). Docs (MEMORY.md / memory_summary.md) are owned by
- *  the consolidator and applied later via validateEdits.
- *  Codex parity (sync_workspace_inputs): phase 2 runs against the real
- *  workspace files, and the baseline advances only when the consolidation
- *  commit succeeds — a failed provider leaves the inputs in place for the
- *  retry instead of dropping the workspace diff that drives it.
- *  Concurrency semantics: must only be invoked while holding
- *  WORKSPACE_WRITE_LEASE_KEY (every engine caller —
- *  does); it shares the generation-protocol stage with runConsolidation and
- *  purgeRollout, so a caller that skips the lease interleaves writes with an
- *  active consolidation. */
+/** Explicit artifact repair under WORKSPACE_WRITE_LEASE_KEY. Ordinary
+ * consolidation stages updates in memory and publishes one generation. */
 export declare function syncArtifacts(root: string, plan: ConsolidatePlan, scope: GenerationScope, recovery: GenerationRecoveryOptions): void;
 /** Recovery options that treat ONE owner as dead. The caller still holds the
  *  workspace write lease under that owner, so no other writer may be alive and
@@ -202,6 +194,12 @@ export declare function syncArtifacts(root: string, plan: ConsolidatePlan, scope
  *  "immediate rollback" into a no-op (review R1R-3). */
 export declare function ownerDeadRecoveryOptions(recovery: GenerationRecoveryOptions, owner: string): GenerationRecoveryOptions;
 export interface ConsolidateInput {
+    /** Artifact filenames requiring review in this transaction. */
+    pendingRollouts?: string[];
+    /** Exact ad-hoc bullet to replace when the deterministic writer owns it. */
+    previousNotes?: Record<string, string>;
+    /** Used only by the deterministic writer to identify untouched generated sections. */
+    previousRaw?: string;
     workspace: Record<string, string>;
     diff: WorkspaceDiff[];
     notes: Array<{
@@ -238,6 +236,7 @@ export interface ConsolidateResult {
     /** Note files the provider actually incorporated. Notes omitted here stay
      * pending so a provider cannot acknowledge work it ignored. */
     consumedNoteFilenames?: string[];
+    skippedRollouts?: string[];
     /** Remember notes the deterministic writer could not fit under the ad hoc
      *  capacity ceiling. They stay pending and the engine surfaces the deferral
      *  instead of blocking the whole store (A12/A13 fail-soft, review R1T-4). */
@@ -266,6 +265,7 @@ export declare class RuleConsolidateProvider implements ConsolidateProvider {
  *  them would leave dangling references that brick the next LLM
  *  consolidation (provenance validation checks file existence). */
 export declare function removeBlocksCitingOnly(memory: string, deleted: Set<string>, report: string[]): string;
+export declare function renderMinimalSummary(memory: string, maxInjectTokens?: number): string;
 /** Keep the routing section in sync with MEMORY.md WITHOUT clobbering a model
  *  written one. Rebuild only when the section is missing, carries the engine's
  *  own `- <group>: see MEMORY.md` lines and no longer covers the groups, or

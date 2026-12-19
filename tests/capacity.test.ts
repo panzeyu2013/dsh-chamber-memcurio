@@ -612,9 +612,8 @@ describe("A12/A13 commit gate and engine blocked(capacity)", () => {
     } finally {
       after.close();
     }
-    // The plan re-renders the protected row's artifact from its stage-1
-    // summary, so the file survives with the row's content.
-    expect(readWorkspaceText(dir, `rollout_summaries/${citedFile}`)).toBe("summary\n");
+    // The out-of-window revision was never reviewed, so retain the published bytes.
+    expect(readWorkspaceText(dir, `rollout_summaries/${citedFile}`)).toBe("cited recap");
     expect(readWorkspaceText(dir, `rollout_summaries/${uncitedFile}`)).toBe("");
   });
 

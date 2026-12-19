@@ -1,8 +1,9 @@
+import { INVALIDATED_AT, projectEvidence, purgeRetiredLines, retiredLines } from "./memory-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { artifactFilenameForId } from "./artifacts.js";
-import { DEFAULT_MAX_INJECT_TOKENS, evaluateSummary, preferNonGrowingSummary } from "./budget.js";
+import { DEFAULT_MAX_INJECT_TOKENS, estimateTokens, evaluateSummary } from "./budget.js";
 import {
   applyGeneration,
   discardGeneration,
@@ -22,13 +23,13 @@ import {
   recordPreWriteHistory,
   renderRawMemories,
   removeBlocksCitingOnly,
-  RuleConsolidateProvider,
+  renderMinimalSummary,
   withWorkspaceWriteLease,
 } from "./consolidate.js";
 import { listMigrationSnapshots, removeMigrationSnapshots } from "./paths.js";
 import { recordSecurityEvent } from "./security-ledger.js";
 import { atomicWrite } from "./transaction.js";
-import { MAX_SNAPSHOT_FILE_BYTES, diffWorkspace } from "./workspace.js";
+import { MAX_SNAPSHOT_FILE_BYTES } from "./workspace.js";
 import { baselineAfterWorkspace, snapshotBaseline, snapshotWorkspace } from "./file-snapshot.js";
 
 export interface PurgeResult {
@@ -157,10 +158,14 @@ export async function purgeRollout(
         delete afterWorkspace[`rollout_summaries/${filename}`];
       }
       const currentRaw = beforeWorkspace["raw_memories.md"]?.content ?? "";
+      const retired = retiredLines(idx);
       const remainingRows = idx.stageList().filter((candidate) =>
         candidate.rolloutKey !== rolloutKey &&
         candidate.status !== "deleted" &&
-        rawContainsManagedRow(currentRaw, candidate),
+        rawContainsManagedRow(currentRaw, {
+          ...candidate,
+          rawMemory: projectEvidence(retired, "rollout_summaries/" + candidate.artifactFilename, candidate.rawMemory),
+        }),
       );
       // Truncate the projection at the workspace cap instead of throwing:
       // purge must succeed even when oversized rows exist (the read side
@@ -169,17 +174,11 @@ export async function purgeRollout(
       const remainingRaw = renderRawMemories(remainingRows, { truncate: true });
       afterWorkspace["raw_memories.md"] = {
         present: true,
-        content: remainingRaw,
+        content: projectEvidence(retired, "raw_memories.md", remainingRaw),
       };
 
-      // MEMORY.md, its summary, and skills can contain facts without complete
-      // provenance (including output written by older providers). Rebuild the
-      // aggregate documents from the surviving published raw projection,
-      // independently authored applied notes, and the MEMORY.md blocks that do
-      // NOT cite the purged artifact (blocks citing only it are dropped, mixed
-      // and uncited user blocks are preserved). This keeps unrelated
-      // hand-written content while still removing every block uniquely
-      // supported by the purged rollout.
+      // Historical inputs include superseded facts and operations whose effects
+      // the rule writer cannot reconstruct. Subtract from the published book.
       const currentMemory = beforeWorkspace["MEMORY.md"]?.content ?? "";
       const currentSummary = beforeWorkspace["memory_summary.md"]?.content ?? "";
       // Bare filenames: removeBlocksCitingOnly compares citations (which are
@@ -191,26 +190,13 @@ export async function purgeRollout(
       }
       const report: string[] = [];
       const keptMemory = removeBlocksCitingOnly(currentMemory, purgedRefs, report);
-      const rebuilt = await new RuleConsolidateProvider().consolidate({
-        workspace: { "MEMORY.md": keptMemory, "memory_summary.md": currentSummary },
-        diff: remainingRaw ? [diffWorkspace("raw_memories.md", "", remainingRaw)] : [],
-        notes: idx.noteList()
-          .filter((note) => note.applied)
-          .map((note) => ({ kind: note.kind, filename: note.filename, content: note.content })),
-        memoryRoot: root,
-        injectBudgetTokens,
-      });
-      const rebuiltMemory = rebuilt.edits.find((edit) => edit.rel === "MEMORY.md")?.content ?? keptMemory;
-      const rebuiltSummary = rebuilt.edits.find((edit) => edit.rel === "memory_summary.md")?.content ?? currentSummary;
-      // A purge is a deletion: it must never grow the injected summary, never
-      // introduce a contract violation and never fail because of the budget.
-      // Keep the previous file when the rule rebuild is bigger or still
-      // invalid; the next consolidation re-derives it.
-      const evaluated = evaluateSummary(rebuiltSummary, injectBudgetTokens ?? DEFAULT_MAX_INJECT_TOKENS);
-      const nextSummary = evaluated.violation
-        ? currentSummary
-        : preferNonGrowingSummary(currentSummary, evaluated.normalized);
-      afterWorkspace["MEMORY.md"] = { present: true, content: rebuiltMemory };
+      // A free-form summary has no complete provenance. Rebuild routing only.
+      // An invalid or larger replacement must never fall back to the old text.
+      const rebuilt = renderMinimalSummary(keptMemory, injectBudgetTokens);
+      const evaluated = evaluateSummary(rebuilt, injectBudgetTokens ?? DEFAULT_MAX_INJECT_TOKENS);
+      const grows = currentSummary.trim() && estimateTokens(evaluated.normalized.trim()) > estimateTokens(currentSummary.trim());
+      const nextSummary = evaluated.violation || grows ? "" : evaluated.normalized;
+      afterWorkspace["MEMORY.md"] = { present: true, content: keptMemory };
       afterWorkspace["memory_summary.md"] = { present: true, content: nextSummary };
       // Skills are model-written; only remove the ones that reference the
       // purged rollout (by key, artifact id/filename, or legacy slug filename)
@@ -279,6 +265,8 @@ export async function purgeRollout(
           }
           auditRows = idx.purgeAuditMatches([rolloutKey, row.artifactId, row.artifactFilename]);
           auditRows += idx.purgeAuditExact([sessionId]);
+          purgeRetiredLines(idx, row.artifactFilename);
+          idx.metaSet(INVALIDATED_AT, new Date().toISOString());
           idx.metaSet("consolidation_generation", generation.id);
           idx.metaSet("consolidation_generation_seq", String(generation.seq));
           // Record the operation without re-introducing any purged identifier.

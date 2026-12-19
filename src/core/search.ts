@@ -1,3 +1,4 @@
+import { memoryVisibility } from "./visibility.js";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import { Index } from "./db.js";
 import { auditRecoveryDegrade } from "./generation.js";
@@ -486,7 +487,9 @@ export async function searchMemory(
   // locator list, so they cannot crowd out distinct facts in a top-K window.
   interface ScoredGroup { text: string; primary: { rel: string; line: number }; locators: Array<{ rel: string; line: number }>; relSet: Set<string>; score: number; pending: boolean }
   const groups = new Map<string, ScoredGroup>();
+  const { visible, historical } = memoryVisibility(root);
   for (const candidate of candidates) {
+    if (!visible(candidate.rel, candidate.line, candidate.text)) continue;
     let score = 0;
     for (const [word, count] of candidate.counts) {
       const df = documentFrequency.get(word) ?? 1;
@@ -495,12 +498,15 @@ export async function searchMemory(
     if (phrase !== "" && candidate.text.toLowerCase().includes(phrase)) {
       score += PHRASE_SCORE_BONUS;
     }
-    const dedupeKey = candidate.text.trim().toLowerCase();
+    const archived = historical(candidate.rel, candidate.line);
+    const text = archived ? "[historical] " + candidate.text : candidate.text;
+    if (archived) score *= 0.8;
+    const dedupeKey = text.trim().toLowerCase();
     if (dedupeKey === "") continue;
     const existing = groups.get(dedupeKey);
     if (existing === undefined) {
       groups.set(dedupeKey, {
-        text: candidate.text,
+        text,
         primary: { rel: candidate.rel, line: candidate.line },
         locators: [{ rel: candidate.rel, line: candidate.line }],
         relSet: new Set([candidate.rel]),

@@ -1022,7 +1022,7 @@ describe("v2 deterministic harness", () => {
     expect(markdown).toContain("docs: evals/quality/v2/README.md");
   });
 
-  test("committed baseline matches the current fixture with delta 0 on every metric", () => {
+  test("committed quality metrics remain unchanged and historical previews cost less", () => {
     if (result.status !== 0) throw new Error("harness run failed: " + result.stderr);
     const report = asRecord(readJson(join(outDir, "report.json")), "report");
     const suites = asArray(report.suites, "suites");
@@ -1036,7 +1036,8 @@ describe("v2 deterministic harness", () => {
       expect(comparisons.length).toBeGreaterThan(0);
       for (const rawComparison of comparisons) {
         const comparison = asRecord(rawComparison, "comparison");
-        expect(Number(comparison.delta)).toBe(0);
+        if (comparison.metric === "hitTokens") expect(Number(comparison.delta)).toBeLessThan(0);
+        else expect(Number(comparison.delta)).toBe(0);
         expect(comparison.regressed).toBe(false);
       }
     }

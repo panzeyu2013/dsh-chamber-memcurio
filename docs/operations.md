@@ -7,7 +7,7 @@
 
 ### 前置条件
 
-- **Node.js** 运行插件需要 ≥ 22.13，以便使用内置的 `node:sqlite`。运行 DSH 还需满足宿主要求。0.2.2 要求 ≥ 24.9，0.2.3-alpha 和 0.3.0-alpha.1 要求 `^24.22.3 || >=26.13.1`。
+- **Node.js** 运行插件需要 ≥ 22.13，以便使用内置的 `node:sqlite`。运行 DSH 还需满足宿主要求。0.2.2 要求 ≥ 24.9，0.2.3-alpha 和 0.3.0-rc.4 要求 `^24.22.3 || >=26.13.1`。
 - 一个可用的 **DSH profile**（`dsh` CLI，见 DeepSeek Harness 文档）
 - 从源码构建还需要 **bun 1.3.14**（与 CI 对齐；`bun:test`/`bun:sqlite` 仅测试与构建期使用，运行时是 node）
 
@@ -84,7 +84,7 @@ Workspaces 面板会写同一份配置；手改时 key 必须是 canonical 路�
 | 升级 | 用 `dsh plugin --profile <profile> add <tarball>` 安装匹配宿主版本的发布包，再重启实例。DSH 在安装与启动时检查六个 DSH peer，版本不匹配时会拒绝安装或跳过加载。 |
 | 回滚 | 重新打包旧提交（`git checkout <旧tag/commit>`）后同路径替换 |
 | 卸载 | 用 `dsh` 的插件管理命令移除插件；记忆数据（`＜DSH home＞/memcurio/…`）不会被插件卸载删除，如需清理手动删除对应 store |
-| 契约注意 | 开发依赖锁定 `0.3.0-alpha.1`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1</code>，显式列出 0.2.3 预发布线以兼容 npm 的版本解析。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
+| 契约注意 | 开发依赖锁定 `0.3.0-rc.4`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1</code>，显式列出 0.2.3 预发布线以兼容 npm 的版本解析。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
 | peer 为何全标 optional | 7 个 `@deepseek-ai/*` peer 一律标 optional：运行期 value import 的 `dsh-tools`/`dsh-llm` 在真实 profile 里由 `dsh-base` 保证存在，标 optional 只为让开发组合（以及 `bun install`）不因缺 peer 失败或装出重复副本。这不代表缺服务可用：`tools`/`llm`/`sessions` 缺失时插件按既有契约等待注入（见 [contract.md](contract.md)） |
 
 ### 0.0.17 → 0.0.18 升级注意
@@ -287,7 +287,7 @@ bun scripts/memcurio-restore.ts purge --root <store> --rollout-key <host|session
 - `--dry-run` 走同一 lease 与全部检查但不写文件、不留档、不推进任何状态，只写 `restore.dry_run` 审计。
 - **注入门**：history 源内容命中注入扫描时 `apply` 默认拒绝（`RestoreError.code = "injection-blocked"`，审计 `restore.refused`）；只有显式 `--allow-unsafe` 才写入，审计动作记为 `restore.applied_unsafe`。`--allow-unsafe` 只放宽注入扫描，不放宽 provenance/CAS/confirm/lease；只有 `apply` 接受该 flag（其它子命令按 usage error 拒绝）。`--dry-run` 不拒绝（不写盘），只在 `restore.dry_run` 的 detail 带 `unsafe=1`；`plan` 只把注入命中作为 warning 报告。
 - 限制：只覆盖两个文档（rollout summaries/skills 不在此面）；history 环只含写者实际改动前的版本（restore / 整合提交 / hard purge），rollout 证据的删除副本在 `state/pruned` + `prune_ledger`，不在 history；符号链接的 history 目录/条目一律拒绝；恢复后 `.baseline` 故意不推进，下一次整合把恢复内容当手动编辑重新折入（不会覆盖恢复结果）。
-- 回退一次坏整合/硬 purge：先 `list` 找 `origin=consolidate` 或 `origin=purge` 的条目，再 `plan`/`apply`（若旧手册引用已删证据，plan 会 `provenance-blocked`——这是有意的安全语义，不要用 `--allow-degraded` 绕过）。
+- 回退普通整合时，先用 `list` 找到 `origin=consolidate`，执行 `plan` 后再决定是否应用。硬删除、遗忘、更新及原地修订已应用笔记都会记录恢复截止时间。两个文档的快照时间若早于或等于该时间，执行时返回 `provenance-blocked`。该限制覆盖整个文档，也会阻止恢复其中无关内容。旧库升级前的历史操作没有追溯记录。
 
 ### 安全账本（state/security）
 
@@ -326,7 +326,7 @@ SQLite `audit` 表只保留最新 20k 行（读流量会把旧行挤出），所
 - `memcurio-restore plan` does not write workspace/history/audit rows, but it opens the store database through the normal read path, so a first-ever plan on a store without `index.sqlite` can create/migrate the file (run `list`/`plan` on a copy if a byte-level read-only check is required).
 - DSH exposes no compaction-prompt injection seam, so DSH compaction summaries are produced without memcurio context; the plugin consumes the summary as evidence instead.
 - The worker model route follows the session's own log — the last route event in order (`model/selection`, or the last applied `request/header`) — or the pinned `provider`/`model`; `AgentOptions` only seed a route when the session has none yet, so the deployment default (`deepseek-official`) never overrides the model the session actually runs. In multi-tenant gateway deployments the session owner can steer the worker's model route (evidence is redacted before it leaves).
-- `memory_summary.md` restores have no provenance check: only `MEMORY.md` citations are validated against surviving/tombstoned rollouts, so restoring an `origin=purge` summary entry can reintroduce summary text a hard purge removed. `state/history/` and `state/pruned/` are retention-bounded copies, not an erasable-delete guarantee; for an irreversible purge, delete the matching history/pruned entries (and the summary rows) as well. A hard purge itself now also removes the `state/snap/pre-v12-*` migration snapshots (full copies of the old index that can still contain the purged rows) and keeps every snapshot owner-only (0600).
+- A committed hard purge, forget, update or revision of an applied note sets a restore cutoff in SQLite. Both handbook and summary snapshots from that time or earlier are refused, even with degraded provenance allowed. Earlier stores have no retroactive cutoff. Hand-edited copies, semantic paraphrases, independent sources, export backups, `state/history/` and `state/pruned/` can retain earlier text. A purge also removes `state/snap/pre-v12-*` migration snapshots. Verify any external backups separately.
 - The SQLite `audit` table is bounded evidence, not a tamper-evident ledger: automatic pruning keeps the newest 20,000 rows and `memory_read` writes an `integration.read` row per call, so heavy read traffic can evict older `restore.*`/`purge.*`/`recovery.*`/`write.approval` rows. The security-relevant actions are mirrored into `state/security/ledger-<yyyy-mm>.jsonl` (append-only sha256 chain with contiguous seq), but that chain is **not HMAC-anchored outside the store**: a local writer who can rewrite the whole directory can recompute it, and the monthly files have no size cap (rotate/ship them yourself). Actions outside `SECURITY_EVENT_ACTIONS` (`warn.promptware`, `recovery.*`, `store_gc`, `adapter.static_context_degraded`) remain in the bounded table only. The lifecycle `dsh/.gc/audit.jsonl` is only rotated one generation (1 MiB). Treat all of these as operational diagnostics; ship rows to an external sink if durable evidence is required.
 - The security ledger's head checkpoint (`state/security-head.json`) lives inside the same store and is only as trustworthy as store write access: a writer who can rewrite the ledger can rewrite the head too, and deleting both `state/security/` and the head file makes `security verify` report a healthy never-written ledger. The explicit repair path (`security verify --repair-head --confirm`) does not change that boundary: it only aligns the head with the ledger files that still exist — it cannot recover deleted events, never rewrites a ledger line, and cannot detect a wholesale deletion (a deleted ledger+head pair still compares as the healthy zero-head state, so the repair is a no-op). An explicit repair can restore the missing trailing newline of a complete crash-torn event or truncate an incomplete crash artifact, but it never rewrites a complete ledger line: a complete-but-invalid line is still reported, not repaired; export the ledger to an external sink if you need evidence against a writer with store access.
 
@@ -344,7 +344,7 @@ Settings integration is optional (the upstream 0.1.7 pattern): the plugin does n
 
 The legacy manual probe `scripts/probe-dsh-profile.sh` packs the committed tree (`bun pm pack --ignore-scripts`) and installs that tarball into an isolated DSH profile; it asserts that (a) the packaged entry imports from the profile, and (b) the composed tree (`dsh --profile … --dump-config`) carries the `memcurio` row with its inject list and config. The CI matrix below supersedes it for release decisions.
 
-Run `bun run build` and `bun scripts/probe-compat.ts --all --clean` with Node.js, npm, pnpm and curl on PATH. For one host, use `--version 0.3.0-alpha.1`. The [matrix](../scripts/compat-hosts.ts) covers `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.4` and `0.3.0-alpha.1`. Each run creates an isolated web profile, packs the plugin with Bun and installs it through the host's `dsh plugin add` gate using pnpm. npm installs the CLI, web bundles and exact versions of all DSH peers. The probe checks the installed code against the build, composes the profile, checks configuration validation and boots Node.js on a loopback port. `--cache` selects an npm cache. `--clean` removes successful test profiles. Use a dedicated `--work` directory under `.dsh-tmp` or the OS temporary directory, since the probe recreates it.
+Run `bun run build` and `bun scripts/probe-compat.ts --all --clean` with Node.js, npm, pnpm and curl on PATH. For one host, use `--version 0.3.0-rc.4`. The [matrix](../scripts/compat-hosts.ts) covers `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.4`. Each run creates an isolated web profile, packs the plugin with Bun and installs it through the host's `dsh plugin add` gate using pnpm. npm installs the CLI, web bundles and exact versions of all DSH peers. The probe checks the installed code against the build, composes the profile, checks configuration validation and boots Node.js on a loopback port. `--cache` selects an npm cache. `--clean` removes successful test profiles. Use a dedicated `--work` directory under `.dsh-tmp` or the OS temporary directory, since the probe recreates it.
 
 HTTP checks cover the root and client bundle (200), the workspace inventory (200), an invalid token without cookies (403 with the plugin's forbidden response), HEAD (405), a valid boot token with an unknown session (404), and an unknown route (404).
 
@@ -354,7 +354,7 @@ The root entry in `cordis.patch.yml` consumes the host's `llm`, `tools` and `ses
 
 ### Validation boundary
 
-The local suite compiles against DSH `0.3.0-alpha.1`. The test host in `tests/support/host.ts` mounts the session data, store, projection, system prompt, tool registry and LLM services. It exercises replay, compaction, workspace isolation, model routing, tool batches, evidence collection, citation and background work. The matrix validates installation and the Web HTTP contract. A live model turn, assistive technology and end-to-end browser rendering require separate checks.
+The local suite compiles against DSH `0.3.0-rc.4`. The test host in `tests/support/host.ts` mounts the session data, store, projection, system prompt, tool registry and LLM services. It exercises replay, compaction, workspace isolation, model routing, tool batches, evidence collection, citation and background work. The matrix validates installation and the Web HTTP contract. A live model turn, assistive technology and end-to-end browser rendering require separate checks.
 
 DSH `0.2.2-rc.3` is the lowest sampled host. The host renders appended context messages in the transcript. The plugin owns only the custom guide row. The settings shell and other injected client packages come from the host.
 

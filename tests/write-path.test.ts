@@ -48,6 +48,7 @@ const SAMPLES = [
  *  without a matching non-write entry must fail this list, not slip through a
  *  set-driven sample (round-2 review N1). */
 const KNOWN_NO_WRITE_ACTIONS = [
+  "consolidate.review",
   "extract.queue_released",
   "consolidate.auto_aborted",
   "consolidate.auto_unavailable",
@@ -93,6 +94,7 @@ const PINNED_PREFIX_ACTIONS = [
   "consolidate.auto_unavailable",
   "consolidate.capacity_over_hard",
   "consolidate.capacity_soft",
+  "consolidate.review",
   "consolidate.citation_dropped",
   "consolidate.capacity_repair",
   "consolidate.capacity_repaired",

@@ -1,0 +1,79 @@
+import { parseMemoryGroups } from "./capacity.js";
+/** Retained rows have already been reviewed. Bound the new rows by the
+ * cost of reading every recap, independently of the size of raw_memories. */
+export function reviewBatch(rows, bytes) {
+    let count = 0;
+    return rows.filter((row) => {
+        if (row.status !== "pending")
+            return true;
+        const cost = Buffer.byteLength(row.rolloutSummary || row.rawMemory) + 256;
+        if (count > 0 && (cost > bytes || count >= 16))
+            return false;
+        count++;
+        bytes -= cost;
+        return true;
+    });
+}
+/** Only full pages delivered in earlier model turns count. Never credit
+ * truncated tool responses, a past-EOF offset, or a concurrent finish. */
+export class Phase2Review {
+    previousGroups;
+    pages = new Map();
+    evidence = new Map();
+    constructor(workspace, pending) {
+        this.previousGroups = new Set(parseMemoryGroups(workspace["MEMORY.md"] ?? "").groups.map((g) => g.text.trim()));
+        const raw = workspace["raw_memories.md"] ?? "";
+        const parts = raw.split(/(?=^## Rollout \x60[^\n]+\x60\nupdated_at: [^\n]+\nrollout_summary_file: )/m);
+        const ranges = new Map();
+        let offset = 0;
+        for (const part of parts) {
+            const end = offset + Buffer.byteLength(part);
+            const name = /^## Rollout [^\n]+\nupdated_at: [^\n]+\nrollout_summary_file: ([^\n]+)\n\n[\s\S]+/.exec(part)?.[1];
+            if (name)
+                ranges.set(name, { rel: "raw_memories.md", start: offset, end });
+            offset = end;
+        }
+        for (const name of pending) {
+            const rel = "rollout_summaries/" + name;
+            const end = Buffer.byteLength(workspace[rel] ?? "");
+            const choices = end ? [{ rel, start: 0, end }] : [];
+            const range = ranges.get(name);
+            if (range)
+                choices.push(range);
+            this.evidence.set(name, choices);
+        }
+    }
+    record(page) {
+        const pages = this.pages.get(page.rel) ?? [];
+        pages.push(page);
+        pages.sort((a, b) => a.start - b.start);
+        this.pages.set(page.rel, pages);
+    }
+    covers(range) {
+        let reached = range.start;
+        for (const page of this.pages.get(range.rel) ?? []) {
+            if (page.start > reached)
+                break;
+            reached = Math.max(reached, page.end);
+            if (reached >= range.end)
+                return true;
+        }
+        return false;
+    }
+    /** An unchanged citation is not evidence that a replacement was adopted. */
+    finish(editedBook, skipped) {
+        const cited = new Set(parseMemoryGroups(editedBook ?? "").groups
+            .filter((group) => !this.previousGroups.has(group.text.trim()))
+            .flatMap((group) => group.citations));
+        const skips = new Set(Array.isArray(skipped) ? skipped : []);
+        for (const [name, choices] of this.evidence) {
+            if (!choices.some((range) => this.covers(range))) {
+                return "read the full recap or raw section before finishing: " + name;
+            }
+            if (!cited.has(name) && !skips.has(name)) {
+                return "cite in the revised MEMORY.md or explicitly list in skipped_rollouts: " + name;
+            }
+        }
+        return undefined;
+    }
+}
