@@ -119,5 +119,20 @@ for (const backend of ["lexical", "fts5"] as const) {
       expect(await search("ripen red mango overnight outside kitchen")).not.toContain(broad);
       expect(await search("mango")).toContain(broad);
     });
+
+    test("term repetition cannot suppress a useful alternative or promote a weak historical match", async () => {
+      const alternative = "- red mango";
+      const archived = "- " + "red ".repeat(60) + "discontinued";
+      const live = "- " + "mango ".repeat(60) + "red ripe summer";
+      writeWorkspaceText(root, "MEMORY.md", [
+        "# Task Group: archive", "stale: true", "pinned: user", "", archived,
+        "# Task Group: today", "", live, alternative,
+      ].join("\n"));
+      const hits = await search("red mango ripe summer");
+      expect(hits).toContain(live);
+      expect(hits).toContain(alternative);
+      expect(hits).not.toContain("[historical] " + archived);
+      expect(await search("historical red mango ripe summer")).toContain("[historical] " + archived);
+    });
   });
 }

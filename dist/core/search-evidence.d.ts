@@ -7,6 +7,7 @@ interface Evidence {
     pending: boolean;
     referenced: boolean;
     matchedTerms: number;
+    distinctScore: number;
 }
 /** Inferences affect only ranking for this query. A historical lookup can
  * still retrieve the original report and no inference mutates the store. */

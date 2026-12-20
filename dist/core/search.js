@@ -388,9 +388,12 @@ export async function searchMemory(root, query, topK, opts = {}) {
         if (!visible(candidate.rel, candidate.line, candidate.text))
             continue;
         let score = 0;
+        let distinctScore = 0;
         for (const [word, count] of candidate.counts) {
             const df = documentFrequency.get(word) ?? 1;
-            score += count * (1 + Math.log(1 + lineCount / (1 + df)));
+            const weight = 1 + Math.log(1 + lineCount / (1 + df));
+            score += count * weight;
+            distinctScore += weight;
         }
         if (phrase !== "" && candidate.text.toLowerCase().includes(phrase)) {
             score += PHRASE_SCORE_BONUS;
@@ -412,6 +415,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
                 archived,
                 referenced,
                 matchedTerms: candidate.counts.size,
+                distinctScore,
                 primary: { rel: candidate.rel, line: candidate.line },
                 locators: [{ rel: candidate.rel, line: candidate.line }],
                 relSet: new Set([candidate.rel]),

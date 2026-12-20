@@ -14,7 +14,7 @@ export function matchesReference(text, refs) {
     return false;
 }
 const HISTORY = /历史|当时|曾经|原先|旧版|\b(?:historical|originally|previously)\b/i;
-const CURRENT = /当前|最新|现在|是否已|现行|\b(?:current|currently|latest|now|fixed)\b/i;
+const CURRENT = /当前|最新|现在|是否已|已修|现行|\b(?:current|currently|latest|now|fixed)\b/i;
 const QUESTION = /[?？]$/;
 const ANSWER = /支持|可用|已确认|不兼容|\b(?:supports?|available|verified|confirmed)\b/i;
 const TEST_FILE = /\b([\w-]{2,80})\.(?:test|spec)\.[a-z0-9]+\b([^。；;\n]{0,64})/gi;
@@ -92,7 +92,7 @@ export function rankEvidence(groups, query, terms) {
         if (entry.referenced) {
             recordCorrection(entry.text, terms, query.slice(0, 2048), replaced);
         }
-        if (question && ANSWER.test(entry.text)) {
+        if ((question || subjects.size >= 2) && ANSWER.test(entry.text)) {
             for (const [word] of entry.text.toLowerCase().matchAll(/\b[a-z]\w+\b/g)) {
                 if (subjects.has(word))
                     answered.add(word);
@@ -117,8 +117,10 @@ export function rankEvidence(groups, query, terms) {
         if (entry.archived || entry.pending)
             continue;
         if (QUESTION.test(entry.text.trimEnd())) {
-            if (answered.size && entry.text.toLowerCase().match(/\b[a-z]\w+\b/g)?.some((word) => answered.has(word))) {
-                entry.score *= ALTERNATIVE_WEIGHT;
+            if (answered.size) {
+                const shared = new Set(entry.text.toLowerCase().match(/\b[a-z]\w+\b/g)?.filter((word) => answered.has(word)));
+                if (shared.size >= (question ? 1 : 2))
+                    entry.score *= ALTERNATIVE_WEIGHT;
             }
             continue;
         }
@@ -137,16 +139,18 @@ export function rankEvidence(groups, query, terms) {
             break;
         }
     }
-    // Avoid filling a precise result with weak, single-word matches. Preserve
-    // short queries, exact references and notes awaiting consolidation.
+    // Compare distinct IDF mass, so a repeated word cannot crowd other facts
+    // out of a precise result. Do not use speculative or archived lines as
+    // a cutoff for live evidence.
     let strongest = 0;
     for (const entry of entries) {
-        if (!entry.archived && !entry.pending && entry.matchedTerms >= 3)
-            strongest = Math.max(strongest, entry.score);
+        if (!entry.archived && !entry.pending && entry.matchedTerms >= 3 && !QUESTION.test(entry.text.trimEnd())) {
+            strongest = Math.max(strongest, Math.min(entry.distinctScore, entry.score));
+        }
     }
     return entries.filter((entry) => {
         if (entry.archived)
-            return !currentOnly;
-        return entry.pending || entry.referenced || entry.matchedTerms > 1 || entry.score >= strongest / 5;
+            return !currentOnly && (entry.referenced || entry.distinctScore >= strongest / 2);
+        return entry.pending || entry.referenced || entry.matchedTerms > 2 || entry.score >= strongest / 5;
     });
 }

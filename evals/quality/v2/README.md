@@ -116,9 +116,11 @@ already re-pinned; the evidence lines themselves are unchanged by the flags.
 
 ## Gold line-status policy (one line, one status)
 
-For stale queries the scorer also checks all locators against lines marked
+For stale and regular retrieval queries the scorer also checks all locators against lines marked
 stale by other queries under the line-exclusive policy. Relevance grades
-stay specific to the query. Empty anchors, block flags and headings that
+stay specific to the query. `retrievalWithKnownStaleAt5` counts regular
+retrieval queries returning at least one such line. It is tracked separately
+from the ten stale pairs. Empty anchors, block flags and headings that
 the query does not name fail fixture validation.
 
 A fixture line carries exactly one status across the whole query set:

@@ -160,6 +160,7 @@ describe("eval-retrieval harness", () => {
     expect(retrieval.metrics.latencyMsP95).toBeLessThanOrEqual(500);
     expect(retrieval.metrics.staleCleanRate).toBe(1);
     expect(retrieval.metrics.staleTop1Count).toBe(0);
+    expect(retrieval.metrics.retrievalWithKnownStaleAt5).toBe(0);
     expect(retrieval.metrics.staleCurrentRecallAt5).toBe(1);
     // Every metric that must be paired is compared against the baseline.
     expect(retrieval.comparisons.some((comparison) => comparison.metric === "recallAt5" && comparison.scope === "all")).toBe(true);
@@ -667,6 +668,7 @@ describe("--backend A/B switch", () => {
     expect(retrieval.metrics.staleCurrentRecallAt5).toBe(1);
     expect(retrieval.metrics.staleCleanRate).toBe(1);
     expect(retrieval.metrics.staleTop1Count).toBe(0);
+    expect(retrieval.metrics.retrievalWithKnownStaleAt5).toBeLessThanOrEqual(9);
     // All other quality metrics must still match the lexical reference.
     const baseline = asRecord(JSON.parse(readFileSync(join(qualityDirV2, "fixtures", "baseline", "retrieval-v2.json"), "utf8")) as unknown, "v2 baseline");
     const baselineMetrics = asRecord(baseline.metrics, "v2 baseline.metrics");

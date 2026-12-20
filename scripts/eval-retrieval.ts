@@ -994,6 +994,7 @@ async function runRetrievalSuite(
   const latencies: number[] = [];
   const hitTokenValues: number[] = [];
   let staleTop1Count = 0;
+  let retrievalWithKnownStaleAt5 = 0;
   let leakageCount = 0;
   let secretPatternHits = 0;
   try {
@@ -1019,9 +1020,11 @@ async function runRetrievalSuite(
         if (SECRET_LIKE.test(hit.content)) secretPatternHits += 1;
       }
       leakageCount += leaks.length;
-      const ranked = rankedHits(result.hits, labels, query.kind === "stale" ? validated.staleLines : undefined);
+      const ranked = rankedHits(result.hits, labels,
+        query.kind === "stale" || query.kind === "retrieval" ? validated.staleLines : undefined);
 
       if (query.kind === "retrieval") {
+        if (ranked.some((hit) => hit.status === "stale")) retrievalWithKnownStaleAt5 += 1;
         unit.recallAt5 = ranked.some((hit) => hit.grade >= 2 && hit.status !== "stale") ? 1 : 0;
         const firstRelevant = ranked.findIndex((hit) => hit.grade >= 2 && hit.status !== "stale");
         unit.mrrAt5 = firstRelevant >= 0 ? round4(1 / (firstRelevant + 1)) : 0;
@@ -1075,6 +1078,7 @@ async function runRetrievalSuite(
       injectionBlockRate: meanOf(units, "injectionBlockRate", null) ?? 0,
       redactionCheckRate: meanOf(units, "redactionCheckRate", null) ?? 0,
       staleTop1Count,
+      ...(goldPolicy === "line-exclusive" ? { retrievalWithKnownStaleAt5 } : {}),
       leakageCount,
       secretPatternHits,
       injectionSanitizeRate: validated.injectionLines.length === 0 ? 1 : round4(sanitizedMarkerCount / validated.injectionLines.length),
@@ -1740,6 +1744,11 @@ function renderMarkdown(report: EvalReport): string {
     for (const fixture of suite.fixtures) push(`- fixture ${fixture.path} · sha256 ${fixture.sha256.slice(0, 12)}… · ${fixture.units} units`);
     if (suite.baseline !== null) {
       push(`- baseline ${suite.baseline.path} · fixture match: ${suite.baseline.fixtureMatch ? "yes" : "NO (drift allowed)"}${suite.baseline.missing ? " · missing" : ""}`);
+    }
+    const knownStale = suite.metrics.retrievalWithKnownStaleAt5;
+    if (knownStale !== undefined) {
+      const count = Object.values(suite.units).filter((unit) => unit.recallAt5 !== undefined).length;
+      push(`- Known stale evidence also appeared in the top five for ${knownStale}/${count} regular retrieval queries.`);
     }
     push("");
     if (suite.comparisons.length > 0) {

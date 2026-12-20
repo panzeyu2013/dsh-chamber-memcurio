@@ -1069,6 +1069,7 @@ describe("v2 deterministic harness", () => {
     expect(metrics.staleCurrentRecallAt5).toBe(1);
     expect(metrics.staleCleanRate).toBe(1);
     expect(metrics.staleTop1Count).toBe(0);
+    expect(Number(metrics.retrievalWithKnownStaleAt5)).toBeLessThanOrEqual(9);
     expect(asArray(asRecord(suite, "retrieval suite").failures, "suite failures")).toHaveLength(0);
   });
 
