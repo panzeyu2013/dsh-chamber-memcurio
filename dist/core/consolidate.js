@@ -3047,8 +3047,8 @@ export async function runConsolidation(root, provider, opts) {
         }, nextBook, result.skippedRollouts);
         if (typeof links === "string")
             throw new Error("invalid supersession: " + links);
-        const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", nextBook, links);
         const facts = planFacts(idx, pendingRollouts, result.skippedRollouts ?? [], links, published["MEMORY.md"] ?? "", nextBook, consumedNotes);
+        const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", nextBook, links, facts.withdrawn);
         facts.project(afterWorkspace);
         facts.project(baselineWorkspace);
         revisions.project(afterWorkspace);

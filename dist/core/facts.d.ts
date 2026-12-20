@@ -36,6 +36,10 @@ export declare function backfillFacts(idx: Index, root: string): void;
 export declare function planFacts(idx: Index, pending: string[], skipped: string[], links: SupersededFact[], before: string, after: string, notes: AdHocNoteRow[]): {
     project: (workspace: Record<string, GenerationFileSnapshot>) => void;
     commit: () => void;
+    withdrawn: {
+        source: string;
+        value: string;
+    }[];
 };
 /** A session that already received a static summary must recheck facts when
  * a correction arrives or a generation invalidates the old snapshot. */

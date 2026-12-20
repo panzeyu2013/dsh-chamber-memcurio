@@ -295,8 +295,17 @@ export function backfillFacts(idx: Index, root: string) {
 
 export function planFacts(idx: Index, pending: string[], skipped: string[], links: SupersededFact[],
                           before: string, after: string, notes: AdHocNoteRow[]) {
-  const previous = bookFacts(before);
   const accepted = bookFacts(after);
+  // The ledger and the files must retire exactly the same source/value
+  // pairs. Another task can still assert the same value independently.
+  const withdrawn: { source: string; value: string }[] = [];
+  if (notes.some(n => n.applied || n.kind !== "remember")) {
+    for (const [source, values] of bookFacts(before)) {
+      for (const value of values) {
+        if (!accepted.get(source)?.has(value)) withdrawn.push({ source, value });
+      }
+    }
+  }
   const rejected: Masks = new Map();
   const sources: Source[] = [];
   for (const name of pending) {
@@ -341,12 +350,9 @@ export function planFacts(idx: Index, pending: string[], skipped: string[], link
         predecessors.set(link.current_file + "\n" + canonical(link.current_fact), prior);
       }
     }
-    if (notes.some(n => n.applied || n.kind !== "remember")) {
-      for (const [name, values] of previous) for (const value of values) {
-        if (!accepted.get(name)?.has(value)) db.run(
-          "UPDATE memory_facts SET status='forgotten',ended_at=? WHERE source=? AND line_digest=? AND status='active'",
-          [ended,name,fingerprint(value)]);
-      }
+    for (const { source, value } of withdrawn) {
+      db.run("UPDATE memory_facts SET status='forgotten',ended_at=? WHERE source=? AND line_digest=? AND status='active'",
+        [ended,source,fingerprint(value)]);
     }
     for (const note of notes) {
       const source = "note:" + note.id;
@@ -381,7 +387,7 @@ export function planFacts(idx: Index, pending: string[], skipped: string[], link
       for (const row of waiting) if (!pending.includes(row.artifactFilename)) stageFacts(db,row,true);
     }
   }
-  return { project, commit };
+  return { project, commit, withdrawn };
 }
 
 /** A session that already received a static summary must recheck facts when

@@ -53,7 +53,7 @@ export function projectEvidence(retired, rel, content) {
 }
 /** Scope an explicit correction to the previous handbook's removed bullets.
  * Never infer a semantic link from a similar word, title or embedding. */
-export function planRevisions(idx, notes, previous, next, links = []) {
+export function planRevisions(idx, notes, previous, next, links, withdrawn) {
     const retired = retiredLines(idx);
     const invalidating = notes.filter((n) => n.applied || n.kind !== "remember");
     const changed = new Set();
@@ -76,7 +76,11 @@ export function planRevisions(idx, notes, previous, next, links = []) {
         if (link.previous_raw)
             retire(link.previous_file, link.previous_raw);
     }
+    for (const { source, value } of withdrawn)
+        retire(source, value);
     if (invalidating.length) {
+        // Legacy ad-hoc notes have no rollout citation. Match them only when
+        // the entire statement disappeared from the handbook.
         const kept = new Set(next.split("\n").map(canonical));
         for (const group of parseMemoryGroups(previous).groups) {
             for (const line of group.text.split("\n")) {
@@ -86,8 +90,6 @@ export function planRevisions(idx, notes, previous, next, links = []) {
                 if (!fact || kept.has(fact))
                     continue;
                 removed.add(fact);
-                for (const name of group.citations)
-                    retire(name, fact);
             }
         }
     }

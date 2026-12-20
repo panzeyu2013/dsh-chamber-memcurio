@@ -24,7 +24,10 @@ export declare function purgeRetiredLines(idx: Index, filename: string): void;
 export declare function projectEvidence(retired: Retired, rel: string, content: string): string;
 /** Scope an explicit correction to the previous handbook's removed bullets.
  * Never infer a semantic link from a similar word, title or embedding. */
-export declare function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string, links?: readonly SupersededFact[]): {
+export declare function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string, links: readonly SupersededFact[], withdrawn: readonly {
+    source: string;
+    value: string;
+}[]): {
     project: (workspace: Record<string, GenerationFileSnapshot>) => void;
     commit: () => void;
 };

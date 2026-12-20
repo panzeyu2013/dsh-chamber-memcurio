@@ -76,7 +76,10 @@ export function projectEvidence(retired: Retired, rel: string, content: string):
 
 /** Scope an explicit correction to the previous handbook's removed bullets.
  * Never infer a semantic link from a similar word, title or embedding. */
-export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string, links: readonly SupersededFact[] = []) {
+export function planRevisions(
+  idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string,
+  links: readonly SupersededFact[], withdrawn: readonly { source: string; value: string }[],
+) {
   const retired = retiredLines(idx);
   const invalidating = notes.filter((n) => n.applied || n.kind !== "remember");
   const changed = new Set<string>();
@@ -96,7 +99,10 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
     if (link.previous_recap) retire(link.previous_file, link.previous_recap);
     if (link.previous_raw) retire(link.previous_file, link.previous_raw);
   }
+  for (const { source, value } of withdrawn) retire(source, value);
   if (invalidating.length) {
+    // Legacy ad-hoc notes have no rollout citation. Match them only when
+    // the entire statement disappeared from the handbook.
     const kept = new Set(next.split("\n").map(canonical));
     for (const group of parseMemoryGroups(previous).groups) {
       for (const line of group.text.split("\n")) {
@@ -104,7 +110,6 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
         const fact = canonical(line);
         if (!fact || kept.has(fact)) continue;
         removed.add(fact);
-        for (const name of group.citations) retire(name, fact);
       }
     }
   }

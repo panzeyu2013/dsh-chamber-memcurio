@@ -192,6 +192,24 @@ test("an invalidation while an applied note edit is being merged cancels publica
   expect((await planConsolidation(root)).notes).toEqual([]);
 });
 
+test("a correction retires only the affected task's source when two tasks share a value", async () => {
+  const a = seed(fact, "dsh|desktop");
+  const b = seed(fact, "dsh|mobile");
+  await run();
+  const before = [
+    "# Task Group: setup", "## Task 1: desktop", "- " + a.rel, "- Theme is " + fact,
+    "## Task 2: mobile", "- " + b.rel, "- Theme is " + fact, "",
+  ].join("\n");
+  writeWorkspaceText(root, "MEMORY.md", before);
+  const update = await integrationRemember(root, "Use Graphite on desktop only", "update");
+  await simulate(diff, turn(write("MEMORY.md", before.replace(fact, "Graphite"))), turn(finish([update.filename])));
+  expect(readWorkspaceText(root, a.rel)).not.toContain(fact);
+  expect(readWorkspaceText(root, b.rel)).toContain(fact);
+  const projected = (await planConsolidation(root)).artifacts;
+  expect(projected[a.rel]).not.toContain(fact);
+  expect(projected[b.rel]).toContain(fact);
+});
+
 test("an explicit correction masks exact removed lines in its cited evidence across later projections", async () => {
   const { rel } = seed();
   await run();
