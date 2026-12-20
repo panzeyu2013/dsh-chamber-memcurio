@@ -736,7 +736,7 @@ export interface ExtractProvider {
   extract(snapshot: RolloutSnapshot): Promise<Stage1Output | null>;  // null = 不记（no-op 门/失败）
 }
 export class NoopExtractProvider implements ExtractProvider {}            // 恒 null
-export class LlmExtractProvider implements ExtractProvider            // 通道化抽取：channel.agent 一次原生工具回合（save_extraction / skip_extraction）
+export class LlmExtractProvider implements ExtractProvider            // 通道化抽取，支持按原文选择短会话里的用户规则
   // constructor(channel?: LlmChannel, claimName?)：宿主注入通道为唯一模型源（name 随通道/claimName，如 "dsh"）；
   //   availability() 无通道或通道无 agent → unconfigured（durable queue 进 blocked，不计 attempts）
 export const EXTRACT_TOOLS: readonly ToolSpec[]                        // save_extraction{rollout_summary,rollout_slug,raw_memory} / skip_extraction{}：字段格式在工具 schema，不在 prompt
@@ -761,6 +761,8 @@ Evidence 的最大项数、单项字符数和总 JSON 大小均受代码限制�
 - raw_memory 格式：frontmatter `description / task / task_group / task_outcome(success|partial|fail|uncertain) / cwd / keywords` + `### Task N` 块（Preference signals / Reusable knowledge / Failures and how to do differently / References）；
 - rollout_summary 自由格式，含 task 结构与 Outcome；
 - user prompt 把会话数据作为 JSON（字段值一律不可信）隔离传入，并附 injectionDetected 说明。
+
+短会话可使用 `save_preferences({lines})` 选择从 1 开始的原文行号。仅限完整、无脱敏或注入告警、只有用户文本且没有摘要、工具或文件的输入。最多 8 行，每行最多 384 个 UTF-16 码元。工具按原顺序复制完整句子，工作目录取自会话。通用抽取和 `skip_extraction` 仍然可选。无效行号、明显的临时条件、疑问或重复选择会被拒绝。模型收到一次工具错误回执，可重新选择或明确弃写。只输出文字时，宿主最多提醒一次使用原生工具。再次失败交给原有持久化队列处理。
 
 ### src/core/consolidate.ts（新，Phase 2）
 
@@ -955,7 +957,11 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
 - 拒绝疑问、临时安排、未决提议等明显信号。替代校验失败时清空暂存写入，模型可重试。工具循环耗尽时不发布。模型仍负责语义判断，无法保证识别所有改写、否定或对象歧义。未申报的替代关系不会自动生成，早已整合的存量数据也不会自动重写。
 - 发布事务只在指定旧来源下记录原句指纹，`consolidate.supersede` 审计关联来源。再投影时将匹配的原文行、摘要行替换为 `[retired]`。独立来源和原始阶段行保留。重新生成最小导览以清除缺少来源标记的旧画像文字，手册保留有效事实。历史恢复使用同一个失效时间校验。
 
+短会话的偏好规则还可以走 `preview_preferences` 和 `finish_preferences`。每轮仅处理一个待审来源，且必须能从同一工作目录的引用逐字还原旧手册。人工改动、混合内容、待办笔记、裁剪、脱敏差异或超出读取上限时继续使用通用工具。模型逐条选择新增、放弃或替换某条旧规则。工具回传完整变更、手册、引用来源和编辑预览，替换时列明两句原文。模型可重新预览，或在后续回合确认提交。同轮预览不能授权提交。程序将已核对的原句映射到来源并生成编辑，复用上述替代校验、审计和事务。模型仍可能选错语义相近的旧句。
+
 ### src/core/search.ts（新，读路径检索）
+
+`integrationSearch` 与 `memory_search` 在查询含至少两个有效词时，可返回 `hit.exactTerms`，格式为「命中数/总数」。仅计算脱敏查询前 2048 个码元内的最多 32 个词，合并重复词，保留复合标识符，按返回的可见片段计算。这个值不影响排序、过滤或使用量统计。系统提示要求先判断对象、范围和具体问题是否有直接证据，均无依据时弃答。适用范围相同的候选可用逐字匹配程度辅助选择。
 
 两种后端共用下列检索规则。规则只影响本次查询和读取，不写入失效记录，也不改变保留策略。
 

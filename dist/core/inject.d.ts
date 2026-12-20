@@ -34,6 +34,9 @@ export declare function isReadFaceRecoveryPending(root: string): boolean;
  *  instructions never ride an injected message, so a brand-new store injects
  *  nothing at all and a store with a summary injects only the summary. */
 export declare function renderMemoryContext(root: string, budgetTokens?: number): string;
+/** Shared with the local model evaluation. Retrieval is a candidate set,
+ * never a requirement to select a source. */
+export declare const EVIDENCE_SELECTION: string;
 /** The read-path INSTRUCTIONS — the memory contracts a system-prompt section
  *  carries; retrieval mechanics live in the memory tool descriptions instead.
  *  Registered as a SYSTEM PROMPT section (v1.9) next to the tool schemas, so

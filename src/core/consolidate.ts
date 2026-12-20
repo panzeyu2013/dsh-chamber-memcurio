@@ -1,3 +1,4 @@
+import { NATIVE_CALL_REMINDER, preferenceReview, type PreferencePlan } from "./preferences.js";
 import { checkSupersessions, supersededFactsSchema, type SupersededFact } from "./supersession.js";
 import { planRevisions, projectEvidence, retiredLines } from "./memory-lifecycle.js";
 import { Phase2Review, reviewBatch } from "./phase2-review.js";
@@ -1501,13 +1502,20 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
     // the raw bytes the commit will validate against (review P2-3).
     const rawWorkspace = input.workspace;
     const pendingNoteNames = new Set(safeInput.notes.map((note) => note.filename));
-    const system = buildConsolidationSystemPrompt(
+    const preferences = Object.keys(rawWorkspace).every((rel) => rawWorkspace[rel] === safeInput.workspace[rel])
+      ? preferenceReview(safeInput, PHASE2_DIFF_FILENAME) : undefined;
+    const nudge = preferences ? NATIVE_CALL_REMINDER : AGENT_NUDGE;
+    const system = preferences?.system ?? buildConsolidationSystemPrompt(
       safeInput,
       safeInput.prunedResources ?? [],
       this.promptBudgetBytes,
       safeInput.prunedSummaries ?? [],
     );
-    let messages: AgentTurnMessage[] = [{ role: "user", text: AGENT_BEGIN }];
+    if (utf8ByteLength(system) > this.promptBudgetBytes) {
+      throw new WorkerProviderError("consolidation prompt too large", { code: "INPUT_BUDGET_EXCEEDED" });
+    }
+    let messages: AgentTurnMessage[] = [{ role: "user", text: preferences?.question ?? AGENT_BEGIN }];
+    let preview: { receipt: AgentTurnMessage; plan: PreferencePlan } | undefined;
     let readBytes = 0;
     const review = new Phase2Review(safeInput.workspace, safeInput.pendingRollouts ?? []);
     const delivered = new Map<AgentTurnMessage, PageReceipt>();
@@ -1554,7 +1562,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
       }
       let reply: Awaited<ReturnType<LlmChannel["agent"]>>;
       try {
-        reply = await channel.agent(system, messages, CONSOLIDATE_TOOLS, budgetCtrl.signal);
+        reply = await channel.agent(system, messages, preferences?.tools ?? CONSOLIDATE_TOOLS, budgetCtrl.signal);
       } catch (err) {
         if (budgetExceeded) {
           throw new WorkerTimeoutError("consolidation run budget exceeded", "RUN_BUDGET");
@@ -1577,7 +1585,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
         // A native tool-calling model may still answer with prose. It gets one
         // corrective nudge; a prose reply is NEVER parsed as an imitation tool
         // call (that was the old JSON-in-text protocol this loop replaced).
-        if (reply.text.trim() && !messages.some((m) => m.role === "user" && m.text === AGENT_NUDGE)) {
+        if (reply.text.trim() && !messages.some((m) => m.role === "user" && m.text === nudge)) {
           messages.push({
             role: "assistant",
             text: reply.text,
@@ -1585,7 +1593,7 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
             toolCalls: [],
             ...(reply.native === undefined ? {} : { native: reply.native }),
           });
-          messages.push({ role: "user", text: AGENT_NUDGE });
+          messages.push({ role: "user", text: nudge });
           continue;
         }
         return {
@@ -1608,17 +1616,68 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
         // tool turns valid.
         ...(reply.native === undefined ? {} : { native: reply.native }),
       });
+      const inspectedPreview = preview && messages.includes(preview.receipt) ? preview : undefined;
+      const inspected = inspectedPreview?.plan;
+      if (preferences && inspected) {
+        for (const page of preferences.pages) review.record(page);
+      }
       for (const [message, page] of delivered) {
         if (messages.includes(message)) review.record(page);
       }
       delivered.clear();
       let finished = false;
       for (const call of reply.toolCalls) {
-        if (call.name === "finish") {
+        if (preferences && reply.toolCalls.length !== 1) {
+          preview = undefined;
+          messages.push(toolResultMessage(call, "use one preference tool per turn", true));
+          continue;
+        }
+        if (preferences && call.name === "preview_preferences") {
+          preview = undefined;
+          const args = parseToolArguments(call.arguments);
+          const plan = args.ok && Object.keys(args.args).every((key) => key === "decisions")
+            ? preferences.apply(args.args.decisions) : "expected only decisions";
+          if (typeof plan === "string") {
+            messages.push(toolResultMessage(call, "rejected: " + plan, true));
+            continue;
+          }
+          const page = preferences.preview(plan);
+          if (inspected && page === preferences.preview(inspected)) {
+            // The complete receipt is still in context. Never count a short
+            // acknowledgement as fresh evidence after history compaction.
+            preview = inspectedPreview;
+            messages.push(toolResultMessage(call, "Unchanged. The complete preview is above. Invoke finish_preferences with {} to approve it or change your decisions.", false));
+            continue;
+          }
+          const bytes = Buffer.byteLength(page);
+          if (readBytes + bytes > READ_FILE_TOTAL_BYTES_PER_RUN) {
+            messages.push(toolResultMessage(call, "read budget exhausted", true));
+            continue;
+          }
+          readBytes += bytes;
+          const receipt = toolResultMessage(call, page, false);
+          preview = { receipt, plan };
+          messages.push(receipt);
+          continue;
+        }
+        if (preferences && call.name !== "finish_preferences") {
+          messages.push(toolResultMessage(call, "unknown preference tool", true));
+          continue;
+        }
+        if (call.name === "finish" || preferences) {
           const parsed = parseToolArguments(call.arguments);
           if (!parsed.ok) {
             messages.push(toolResultMessage(call, `rejected: invalid finish arguments (${parsed.error})`, true));
             continue;
+          }
+          if (preferences) {
+            if (!inspected || Object.keys(parsed.args).length) {
+              messages.push(toolResultMessage(call, "preview the changes first, then finish with no arguments", true));
+              continue;
+            }
+            edits.length = 0;
+            if (!inspected.skipped.length) edits.push({ rel: "MEMORY.md", content: inspected.book });
+            parsed.args = { report: "preferences reviewed", superseded_facts: inspected.links, skipped_rollouts: inspected.skipped };
           }
           // A run with changes must have looked at the change list it is told
           // to read first: finishing blind used to be accepted and would commit

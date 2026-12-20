@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { eligiblePreferences, NATIVE_CALL_REMINDER, preferenceFields, preferenceLines, PREFERENCE_EXTRACTION, SAVE_PREFERENCES } from "./preferences.js";
 import { Index } from "./db.js";
 import { WorkerAbortedError } from "./channel.js";
 import { indexDb, ensureLayout } from "./paths.js";
@@ -202,9 +203,49 @@ export class LlmExtractProvider {
             throw new ProviderNotConfiguredError("no host model channel with native tool calling configured");
         }
         try {
-            const reply = await channel.agent(EXTRACT_SYSTEM_PROMPT, [{ role: "user", text: buildExtractPrompt(snapshot) }], EXTRACT_TOOLS);
+            const lines = preferenceLines(snapshot);
+            const system = lines ? PREFERENCE_EXTRACTION : EXTRACT_SYSTEM_PROMPT;
+            const messages = [{
+                    role: "user",
+                    text: lines ? JSON.stringify(lines.map((text, i) => ({ line: i + 1, text }))) : buildExtractPrompt(snapshot),
+                }];
+            const reply = await channel.agent(system, messages, lines ? PREFERENCE_TOOLS : EXTRACT_TOOLS);
             const report = {};
-            const output = parseExtractToolReply(reply, snapshotToFallback(snapshot), report);
+            const fallback = snapshotToFallback(snapshot);
+            const preferences = lines ? { lines, cwd: snapshot.workdir } : undefined;
+            let output;
+            try {
+                output = parseExtractToolReply(reply, fallback, report, preferences);
+            }
+            catch (err) {
+                const call = reply.toolCalls[0];
+                // One correction at most. Neither prose nor a rejected selection
+                // can acknowledge the durable job. Only the next native call can.
+                if (!preferences || !(err instanceof ExtractReplyError))
+                    throw err;
+                const rejected = call?.name === SAVE_PREFERENCES.name && err.kind === "rejected";
+                const missing = !call && reply.finish === "stop" && reply.text.trim().length > 0;
+                if (!rejected && !missing)
+                    throw err;
+                messages.push({
+                    role: "assistant", text: reply.text, toolCalls: reply.toolCalls,
+                    reasoning: reply.reasoning, native: reply.native,
+                });
+                const guidance = "Omit temporary exceptions, questions, proposals, unchanged rules and invalid references. " +
+                    "Eligible line numbers: " + JSON.stringify(eligiblePreferences(preferences.lines)) +
+                    ". Call skip_extraction if nothing durable remains.";
+                if (rejected) {
+                    messages.push({ role: "tool", toolCallId: call.id, name: call.name, isError: true, content: "Rejected. " + guidance });
+                }
+                else {
+                    messages.push({ role: "user", text: NATIVE_CALL_REMINDER });
+                }
+                const tools = rejected ? PREFERENCE_TOOLS.filter((tool) => tool.name !== SAVE_EXTRACTION) : PREFERENCE_TOOLS;
+                const corrected = await channel.agent(system, messages, tools);
+                if (corrected.toolCalls.some((request) => !tools.some((tool) => tool.name === request.name)))
+                    throw err;
+                output = parseExtractToolReply(corrected, fallback, report, preferences);
+            }
             if (report.repairedLines !== undefined) {
                 this.notifyPolicyRepair(report.repairedLines);
             }
@@ -266,6 +307,9 @@ export const EXTRACT_TOOLS = [
         parameters: { type: "object", properties: {}, additionalProperties: false },
     },
 ];
+const PREFERENCE_TOOLS = [SAVE_PREFERENCES, ...EXTRACT_TOOLS.map((tool) => tool.name === SAVE_EXTRACTION
+        ? { ...tool, description: "Summarize technical procedures or task results only. Use save_preferences for user rules." }
+        : tool)];
 const EXTRACT_SYSTEM_PROMPT = [
     "## Memory Writing Agent: Phase 1 (Single Rollout)",
     "",
@@ -727,13 +771,14 @@ function clipField(text) {
     return clipUtf8(text, MAX_EXTRACT_FIELD_BYTES);
 }
 /** Parse the Phase-1 native tool reply into a Stage1Output. Exactly one tool
- *  call is accepted: save_extraction carries the payload and skip_extraction
+ *  call is accepted. save_extraction carries a payload, save_preferences
+ *  references intact user statements when offered, and skip_extraction
  *  is the explicit no-op gate. Missing/unknown/extra calls and failed turns
  *  throw so durable workers retry/dead-letter instead of silently
  *  acknowledging lost extraction work. A payload that trips the injection
  *  scanner is first REPAIRED line-wise (see repairInjectionLines) and only
  *  rejected when the repaired text is still unsafe or empty. */
-export function parseExtractToolReply(reply, fallback, report) {
+export function parseExtractToolReply(reply, fallback, report, preferences) {
     if (reply.finish === "error" || reply.finish === "aborted") {
         throw new ExtractReplyError("invalid", `extraction tool turn failed: ${reply.failure ?? reply.finish}`);
     }
@@ -750,7 +795,7 @@ export function parseExtractToolReply(reply, fallback, report) {
     if (call.name === SKIP_EXTRACTION) {
         return null;
     }
-    if (call.name !== SAVE_EXTRACTION) {
+    if (call.name !== SAVE_EXTRACTION && !(preferences && call.name === SAVE_PREFERENCES.name)) {
         throw new ExtractReplyError("invalid", `invalid extraction reply: unknown tool ${call.name}`);
     }
     let value;
@@ -762,6 +807,11 @@ export function parseExtractToolReply(reply, fallback, report) {
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) {
         throw new ExtractReplyError("invalid", "invalid extraction reply: expected an object argument");
+    }
+    if (preferences && call.name === SAVE_PREFERENCES.name) {
+        value = preferenceFields(value, preferences.lines, preferences.cwd);
+        if (!value)
+            throw new ExtractReplyError("rejected", "invalid or provisional user preference selection");
     }
     const parsed = value;
     if (typeof parsed.rollout_summary !== "string" ||

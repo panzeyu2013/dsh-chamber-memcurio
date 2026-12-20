@@ -44,6 +44,7 @@ export declare const supersededFactsSchema: {
     };
 };
 export declare function canonical(line: string): string;
+export declare function durableAssertion(value: unknown): value is string;
 interface ReviewInput {
     workspace: Record<string, string>;
     sourceTimes?: Record<string, string>;

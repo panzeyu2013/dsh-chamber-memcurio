@@ -41,7 +41,9 @@ export interface DegradedReadFace {
 }
 /** Answer of {@link integrationSearch}. */
 export interface IntegrationSearchResult extends DegradedReadFace {
-    hits: MemoryHit[];
+    hits: Array<MemoryHit & {
+        exactTerms?: string;
+    }>;
     blocked: number;
     truncated?: boolean;
 }

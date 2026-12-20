@@ -28,6 +28,9 @@ function assertion(value) {
 // A semantic guess is insufficient to override an explicit exception,
 // open question or proposal, even when the model copied it verbatim.
 const PROVISIONAL = /[?？]|是否|能否|暂时|临时|仅限|仅此|这一次|这次|只有这|仅在|演练|试用|试行|待定|提议|考虑|尚未|未决定|照旧|仍然|\b(?:temporary|temporarily|trial|proposal|proposed|pending|tentative|suggest(?:ed)?|undecided|unchanged|for now|this (?:week|time|month)|only (?:today|during)|might|maybe|should we|what if)\b/i;
+export function durableAssertion(value) {
+    return assertion(value) && !PROVISIONAL.test(value);
+}
 function hasBullet(group, fact) {
     return group.text.split("\n").some((line) => /^\s*[-*]\s+/.test(line) && !citationLineFilename(line) && canonical(line) === fact);
 }

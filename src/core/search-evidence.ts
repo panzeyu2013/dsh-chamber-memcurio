@@ -159,3 +159,19 @@ export function rankEvidence<T extends Evidence>(groups: Iterable<T>, query: str
     return entry.pending || entry.referenced || entry.matchedTerms > 2 || entry.score >= strongest / 5;
   });
 }
+
+/** Lexical tie-breaker for the model, calculated on the visible excerpt.
+ * Keep compound identifiers intact. CJK phrases can occur without spaces.
+ * This is not a confidence score and never excludes a semantic alternative. */
+export function exactTermCoverage(query: string, excerpt: string): string | undefined {
+  const words = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+(?:[_.:/-][\p{L}\p{N}]+)*/gu) ?? [];
+  const terms = new Set(words(query.slice(0, 2048)).filter((w) => w.length >= 2).slice(0, 32));
+  if (terms.size < 2) return undefined;
+  const text = excerpt.toLowerCase();
+  const tokens = new Set(words(text));
+  let matched = 0;
+  for (const term of terms) {
+    if (tokens.has(term) || (/^\p{Script=Han}+$/u.test(term) && text.includes(term))) matched++;
+  }
+  return matched + "/" + terms.size;
+}

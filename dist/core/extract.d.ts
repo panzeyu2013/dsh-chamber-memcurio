@@ -165,13 +165,17 @@ export interface ExtractionPolicyReport {
     repairedLines?: number;
 }
 /** Parse the Phase-1 native tool reply into a Stage1Output. Exactly one tool
- *  call is accepted: save_extraction carries the payload and skip_extraction
+ *  call is accepted. save_extraction carries a payload, save_preferences
+ *  references intact user statements when offered, and skip_extraction
  *  is the explicit no-op gate. Missing/unknown/extra calls and failed turns
  *  throw so durable workers retry/dead-letter instead of silently
  *  acknowledging lost extraction work. A payload that trips the injection
  *  scanner is first REPAIRED line-wise (see repairInjectionLines) and only
  *  rejected when the repaired text is still unsafe or empty. */
-export declare function parseExtractToolReply(reply: AgentToolReply, fallback: Partial<Stage1Output>, report?: ExtractionPolicyReport): Stage1Output | null;
+export declare function parseExtractToolReply(reply: AgentToolReply, fallback: Partial<Stage1Output>, report?: ExtractionPolicyReport, preferences?: {
+    lines: string[];
+    cwd: string;
+}): Stage1Output | null;
 /** Run Phase 1 for one session: extract via the provider and stage the result
  *  in the state DB (never directly in the memory workspace — artifacts are
  *  synced by Phase 2). Returns the staged output, or null when the provider

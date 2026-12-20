@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { integrationRead } from "../src/api.js";
+import { integrationRead, integrationSearch } from "../src/api.js";
 import { addAdHocNote } from "../src/core/adhoc.js";
-import { renderMemoryContext } from "../src/core/inject.js";
+import { EVIDENCE_SELECTION, renderMemoryContext, renderReadPathInstructions } from "../src/core/inject.js";
 import { ensureLayout } from "../src/core/paths.js";
 import { searchMemory } from "../src/core/search.js";
-import { matchesReference, queryReferences } from "../src/core/search-evidence.js";
+import { exactTermCoverage, matchesReference, queryReferences } from "../src/core/search-evidence.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
 
 let root: string;
@@ -16,6 +16,15 @@ beforeEach(() => {
   ensureLayout(root);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test("visible term counts distinguish versions and serve only as a tie breaker", () => {
+  expect(exactTermCoverage("FIX-3 fix-3 application v1.2", "Fix-31 application v1.20")).toBe("1/3");
+  expect(exactTermCoverage("界面 显示", "全新界面可以显示文字")).toBe("2/2");
+  expect(exactTermCoverage("archive archive", "archive")).toBeUndefined();
+  expect(exactTermCoverage("cache src/kernel.rs:12", "src/kernel.rs:122")).toBe("0/2");
+  expect(renderReadPathInstructions()).toContain(EVIDENCE_SELECTION);
+  expect(EVIDENCE_SELECTION).toContain("abstain");
+});
 
 test("whole references distinguish one-digit suffixes and ranges", () => {
   const refs = queryReferences("FIX-3 src/kernel.rs:12-20");
@@ -31,6 +40,17 @@ for (const backend of ["lexical", "fts5"] as const) {
       const result = await searchMemory(root, query, limit, { backend, trackUsage: false });
       return result.hits.map((hit) => hit.content);
     };
+
+    test("count only visible query matches without changing rank or locators", async () => {
+      writeWorkspaceText(root, "MEMORY.md", "- VisibleTerm " + "Z".repeat(550) + " HiddenTerm");
+      const query = "VisibleTerm HiddenTerm";
+      const { hits } = await integrationSearch(root, query, 5, { backend, trackUsage: false });
+      expect(hits[0]?.line).toBe(1);
+      expect(hits[0]?.content).not.toContain("HiddenTerm");
+      expect(hits[0]?.exactTerms).toBe("1/2");
+      const single = await integrationSearch(root, "VisibleTerm", 5, { backend, trackUsage: false });
+      expect(single.hits[0]).not.toHaveProperty("exactTerms");
+    });
 
     test("the exact ticket answers a current query while historical lookup keeps the pinned original", async () => {
       const old = "- Rollover pagination rollover pagination was blocked";

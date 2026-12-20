@@ -39,6 +39,7 @@ import { listMemory, readMemory } from "./core/read.js";
 import type { MemoryListResult, MemoryReadResult } from "./core/read.js";
 import { redactSecrets } from "./core/sanitize.js";
 import { registerMemoryUsage, resolveCitationUsage, searchMemory, usageRefsOfPlan } from "./core/search.js";
+import { exactTermCoverage } from "./core/search-evidence.js";
 import type { MemoryHit } from "./core/search.js";
 import {
   isPendingNote,
@@ -307,7 +308,7 @@ export interface DegradedReadFace {
 
 /** Answer of {@link integrationSearch}. */
 export interface IntegrationSearchResult extends DegradedReadFace {
-  hits: MemoryHit[];
+  hits: Array<MemoryHit & { exactTerms?: string }>;
   blocked: number;
   truncated?: boolean;
 }
@@ -368,10 +369,11 @@ export async function integrationSearch(
       const safeQuery = redactSecrets(query).text;
       auditReadFace(index, "integration.search", "-", `${safeQuery} -> ${result.hits.length} hits`);
       return {
-        hits: result.hits.map((hit) => ({
-          ...hit,
-          content: hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content,
-        })),
+        hits: result.hits.map((hit) => {
+          const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
+          const exactTerms = exactTermCoverage(safeQuery, content);
+          return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
+        }),
         blocked: result.blocked,
         // A per-call scan-budget cutoff is surfaced, not swallowed: the model can
         // narrow the query instead of trusting a silently partial answer.

@@ -11,6 +11,7 @@ import { ensureLayout, indexDb } from "./core/paths.js";
 import { listMemory, readMemory } from "./core/read.js";
 import { redactSecrets } from "./core/sanitize.js";
 import { registerMemoryUsage, resolveCitationUsage, searchMemory, usageRefsOfPlan } from "./core/search.js";
+import { exactTermCoverage } from "./core/search-evidence.js";
 import { isPendingNote, inspectStoreAccess, probeStoreAccess, degradedStatus, statusFromIndex, } from "./services/memory.js";
 /**
  * Crash-recovery surface.
@@ -221,10 +222,11 @@ export async function integrationSearch(root, query, topK = 10, options = {}) {
         const safeQuery = redactSecrets(query).text;
         auditReadFace(index, "integration.search", "-", `${safeQuery} -> ${result.hits.length} hits`);
         return {
-            hits: result.hits.map((hit) => ({
-                ...hit,
-                content: hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content,
-            })),
+            hits: result.hits.map((hit) => {
+                const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
+                const exactTerms = exactTermCoverage(safeQuery, content);
+                return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
+            }),
             blocked: result.blocked,
             // A per-call scan-budget cutoff is surfaced, not swallowed: the model can
             // narrow the query instead of trusting a silently partial answer.
