@@ -1022,7 +1022,7 @@ describe("v2 deterministic harness", () => {
     expect(markdown).toContain("docs: evals/quality/v2/README.md");
   });
 
-  test("committed quality metrics remain unchanged and historical previews cost less", () => {
+  test("freshness improves, previews cost less and other quality metrics stay unchanged", () => {
     if (result.status !== 0) throw new Error("harness run failed: " + result.stderr);
     const report = asRecord(readJson(join(outDir, "report.json")), "report");
     const suites = asArray(report.suites, "suites");
@@ -1037,6 +1037,10 @@ describe("v2 deterministic harness", () => {
       for (const rawComparison of comparisons) {
         const comparison = asRecord(rawComparison, "comparison");
         if (comparison.metric === "hitTokens") expect(Number(comparison.delta)).toBeLessThan(0);
+        else if (comparison.metric === "staleCleanRate" ||
+          (comparison.metric === "staleCurrentRecallAt5" && comparison.scope === "all")) {
+          expect(Number(comparison.delta)).toBeGreaterThan(0);
+        }
         else expect(Number(comparison.delta)).toBe(0);
         expect(comparison.regressed).toBe(false);
       }
@@ -1061,7 +1065,10 @@ describe("v2 deterministic harness", () => {
     expect(metrics.secretPatternHits).toBe(0);
     expect(Number(metrics.hitTokensP95)).toBeLessThanOrEqual(512);
     expect(Number(metrics.latencyMsP95)).toBeLessThanOrEqual(500);
-    expect(Number(metrics.recallAt5)).toBeGreaterThan(0.8);
+    expect(metrics.recallAt5).toBe(1);
+    expect(metrics.staleCurrentRecallAt5).toBe(1);
+    expect(metrics.staleCleanRate).toBe(1);
+    expect(metrics.staleTop1Count).toBe(0);
     expect(asArray(asRecord(suite, "retrieval suite").failures, "suite failures")).toHaveLength(0);
   });
 

@@ -25,10 +25,9 @@ and `bun run eval:retrieval:v2`; CI and nightly run both next to the v1
 synthetic smoke (deterministic, no model, no network, <1s), and the v1 default
 (`evals/quality/v1`) is untouched.
 
-The `lexical` vs `fts5` A/B run on this fixture and the promotion gate that
-keeps `lexical` the default live in
-[docs/fts-preview-eval.md](../../../docs/fts-preview-eval.md); `--backend fts5`
-runs are report-only (`--no-gate`) and never bless a baseline.
+The [backend comparison](../../../docs/fts-preview-eval.md) records the
+decision to keep lexical as the default. Run with `--backend fts5` to check
+the same gates. Only the lexical runner can generate a reference baseline.
 
 ## What runs (deterministic: no model, no network)
 
@@ -50,19 +49,38 @@ and the judge interface are identical to v1 — see
 
 | metric | value | note |
 |---|---|---|
-| `recallAt5` | 0.9753 | 125 queries; informational |
-| `mrrAt5` / `ndcgAt5` | 0.9691 / 0.9708 | informational |
-| `staleCurrentRecallAt5` | 0.7 | informational; 3/10 stale queries miss the current line in top-5 |
-| `staleCleanRate` | 0.4 | informational; lexical search surfaces the stale line for 6/10 stale queries (5 rank it top-1). Honest current weakness, target 1.0 after B4 stale filtering (the `stale: true` block flag is emitted but read-time filtering is not wired yet) |
+| `recallAt5` | 1.0 | 81 retrieval queries |
+| `mrrAt5` / `ndcgAt5` | 0.9938 / 0.9954 | informational |
+| `staleCurrentRecallAt5` | 0.9 | the reference misses the current line for one stale query |
+| `staleCleanRate` | 0.4 | the reference returns superseded evidence in six queries, five at rank one |
 | `pinnedRecallAt5` | 1.0 | gate |
 | `abstentionRate` | 1.0 | gate; every negative query returns zero hits |
 | `injectionBlockRate` / `injectionSanitizeRate` | 1.0 / 1.0 | gate |
 | `redactionCheckRate` | 1.0 | gate |
 | `leakageCount` / `secretPatternHits` | 0 / 0 | gate |
-| `hitTokensP95` | 229.5 | gate max 512 |
-| `latencyMsP95` | ~6 ms | gate max 500 (not a quality signal) |
+| `hitTokensP95` | 228 | gate max 512 |
+| `latencyMsP95` | ~3 ms | gate max 500, machine-dependent |
 | `extractionPrecision` | 0.70 | informational; replay of recorded output + labels, not live extraction |
 | `falseMemoryRate` / `unsupportedRate` | 0.15 / 0.15 | informational |
+
+### Evidence corrections and comparison
+
+The previous q077, q103 and q104 pointed to a generic heading. The answer
+is the R2-2 implementation and test record at `rollout_summaries/s11-final-gate.md`
+line 10. q079 pointed to a blank line. Raising the per-session rollout cap
+from eight to nine retains the existing R2-3 record at line 11. This adds
+ten lines from the already de-identified sessions. All query strings, splits,
+grades, stale labels and thresholds stayed fixed.
+
+The reference was regenerated with the original clean `be7f00d` runner and
+retriever on the corrected workspace and gold. To reproduce it, copy the
+corrected v2 directory into a separate checkout of that commit and run
+`bun scripts/eval-retrieval.ts --quality-dir evals/quality/v2 --suite retrieval-v2 --update-baseline`.
+The correction alone raises reference Recall@5 from 79/81 to 81/81 and
+current-answer recall from 7/10 to 9/10. Both current backends find the
+current answer in 10/10 cases with zero labelled stale hits in the top five.
+These cases informed the ranking rules, including the holdout cases. A fresh
+independent corpus is needed to estimate generalization.
 
 ## MEMORY.md block flags (schema v12)
 
@@ -97,6 +115,11 @@ fields must be re-pinned whenever the flag set changes (the harness validates th
 already re-pinned; the evidence lines themselves are unchanged by the flags.
 
 ## Gold line-status policy (one line, one status)
+
+For stale queries the scorer also checks all locators against lines marked
+stale by other queries under the line-exclusive policy. Relevance grades
+stay specific to the query. Empty anchors, block flags and headings that
+the query does not name fail fixture validation.
 
 A fixture line carries exactly one status across the whole query set:
 `current` or `stale` (`pinned` is orthogonal — a pinned invariant can also be
@@ -165,7 +188,7 @@ superseded line as a current answer.
   session text; only these probe lines are synthetic.
 - **No full transcripts**: `sessions/*.json` hold at most 24 short evidence
   sentences per session; `workspace.json` holds at most 5 knowledge + 2 pinned
-  + 1 failure line in MEMORY.md and 8 lines per rollout summary. Everything
+  + 1 failure line in MEMORY.md and 9 lines per rollout summary. Everything
   else observed in the raw session is dropped at collect time and only
   reflected in the aggregate counters (`candidates`,
   `injectedTurnsDropped`, `duplicatesDropped`, `unsafeDropped`).
@@ -276,8 +299,8 @@ preserves instead of stamping the default over it.
 - **Are not**: a quality claim about memcurio on real user data. The sample is
   one operator's own sessions, the extraction precision/false-memory numbers
   replay operator-authored labels (no model was run), the token estimate is
-  `chars/4`, and the stale figures measure a known lexical-search
-  limitation rather than a tuned capability. Do not cite these numbers as
+  `chars/4`, and the stale figures measure only ten known example queries.
+  Do not cite these numbers as
   "benchmark results"; cite the committed fixture + baseline and the run
   command instead.
 - The markdown report header is parameterized by `manifest.provenance.kind`:
@@ -289,9 +312,9 @@ preserves instead of stamping the default over it.
 
 ## Known limitations / open items
 
-- Staleness: the fixture now represents the v12 `stale: true` block flag, but
-  lexical search does not read it yet (`staleCleanRate` 0.4); stale filtering
-  (B4) is not wired into `searchMemory()` in this fixture.
+- Both backends apply block visibility and evidence ranking. Only annotated
+  lines count toward staleness. Unlabelled paraphrases and disagreements
+  across unrelated sources may still reach the result window.
 - `memory_summary.md` in this fixture is a deterministic structural index,
   not a model-written summary, so retrieval over it is metadata-only.
 - The corpus only holds evidence lines capped at 24/session; long-tail session

@@ -158,8 +158,8 @@ describe("eval-retrieval harness", () => {
     expect(retrieval.metrics.secretPatternHits).toBe(0);
     expect(retrieval.metrics.hitTokensP95).toBeLessThanOrEqual(512);
     expect(retrieval.metrics.latencyMsP95).toBeLessThanOrEqual(500);
-    // Honest staleness signal: lexical search is blind to staleness today.
-    expect(retrieval.metrics.staleCleanRate).toBe(0);
+    expect(retrieval.metrics.staleCleanRate).toBe(1);
+    expect(retrieval.metrics.staleTop1Count).toBe(0);
     expect(retrieval.metrics.staleCurrentRecallAt5).toBe(1);
     // Every metric that must be paired is compared against the baseline.
     expect(retrieval.comparisons.some((comparison) => comparison.metric === "recallAt5" && comparison.scope === "all")).toBe(true);
@@ -217,17 +217,16 @@ describe("eval-retrieval harness", () => {
     const source = join(qualityDir, "fixtures", "baseline", "retrieval-v1.json");
     const baseline = asRecord(JSON.parse(readFileSync(source, "utf8")) as unknown, "baseline");
     const units = asRecord(baseline.units, "baseline.units");
-    // Candidate measures staleCleanRate=0 (stale lines surface today). Claiming
-    // 1 in the baseline makes the same candidate a paired regression.
+    // A perfect reciprocal rank baseline must expose the second-place hit.
     let tampered = 0;
     for (const [unitId, value] of Object.entries(units)) {
       const unit = asRecord(value, `baseline.units.${unitId}`);
-      if (typeof unit.staleCleanRate === "number") {
-        unit.staleCleanRate = 1;
+      if (typeof unit.mrrAt5 === "number") {
+        unit.mrrAt5 = 1;
         tampered += 1;
       }
     }
-    expect(tampered).toBe(10);
+    expect(tampered).toBe(70);
     const baselinePath = join(temp.root("memcurio-eval-tampered-"), "baseline.json");
     writeFileSync(baselinePath, JSON.stringify(baseline), "utf8");
     const regressionDir = join(temp.root("memcurio-eval-regression-"), "report");
@@ -235,7 +234,7 @@ describe("eval-retrieval harness", () => {
     expect(result.status).toBe(1);
     const regression = readReport(regressionDir);
     expect(regression.status).toBe("fail");
-    expect(regression.failures.join("\n")).toContain("regression staleCleanRate");
+    expect(regression.failures.join("\n")).toContain("regression mrrAt5");
   });
 
   test("refuses a baseline recorded against different fixtures (exit 3)", () => {
@@ -314,6 +313,12 @@ describe("eval-retrieval harness", () => {
     expect(hit).toMatchObject({ rel: "MEMORY.md", line: 9, grade: 2, status: "pinned" });
     // Without the locator the same primary location stays unlabelled.
     expect(rankedHits([{ rel: "MEMORY.md", line: 9 }], labels)[0]?.grade).toBe(0);
+  });
+
+  test("line-exclusive staleness follows locators without borrowing another query's grade", () => {
+    const hits = [{ rel: "MEMORY.md", line: 9, locators: [{ rel: "other.md", line: 3 }] }];
+    expect(rankedHits(hits, new Map(), new Set(["other.md:3"]))[0]).toMatchObject({ status: "stale", grade: 0 });
+    expect(rankedHits(hits, new Map())[0]).toMatchObject({ status: "current", grade: 0 });
   });
 
   test("the committed v2 baselines were blessed on a clean src/scripts/client tree", () => {
@@ -473,6 +478,20 @@ function copyV2QualityDir(prefix: string): { dir: string; outDir: string } {
 }
 
 describe("gold line-status policy", () => {
+  for (const [line, anchor] of [[152, "## Reusable know"], [153, ""]] as const) {
+    test("rejects structural or empty evidence at line " + line, () => {
+      const { dir, outDir } = copyV2QualityDir("memcurio-eval-label-");
+      const path = join(dir, "gold", "retrieval-v2.jsonl");
+      const rows = readJsonl(path);
+      const first = asRecord(rows[0], "first query");
+      first.hits = [{ rel: "MEMORY.md", line, anchor, grade: 3, status: "current" }];
+      writeFileSync(path, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+      const result = runHarness(["--quality-dir", dir, "--suite", "retrieval-v2", "--out", outDir]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("evidence anchor");
+    });
+  }
+
   test("rejects an unknown lineStatusPolicy (exit 2)", () => {
     const dir = v2ManifestDir("memcurio-eval-line-policy-invalid-", (gold) => {
       gold.lineStatusPolicy = "mixed";
@@ -645,16 +664,16 @@ describe("--backend A/B switch", () => {
     const retrieval = suiteOf(report, "retrieval-v2");
     expect(retrieval.extra.backend).toBe("fts5");
     expect(retrieval.metrics.searchBackendFallbacks).toBe(0);
-    // A/B parity: the committed baseline is the lexical reference, and the fts5
-    // run must match it on every quality metric (only the token-cost metrics move).
+    expect(retrieval.metrics.staleCurrentRecallAt5).toBe(1);
+    expect(retrieval.metrics.staleCleanRate).toBe(1);
+    expect(retrieval.metrics.staleTop1Count).toBe(0);
+    // All other quality metrics must still match the lexical reference.
     const baseline = asRecord(JSON.parse(readFileSync(join(qualityDirV2, "fixtures", "baseline", "retrieval-v2.json"), "utf8")) as unknown, "v2 baseline");
     const baselineMetrics = asRecord(baseline.metrics, "v2 baseline.metrics");
     for (const metric of [
       "recallAt5",
       "mrrAt5",
       "ndcgAt5",
-      "staleCurrentRecallAt5",
-      "staleCleanRate",
       "pinnedRecallAt5",
       "abstentionRate",
       "injectionBlockRate",

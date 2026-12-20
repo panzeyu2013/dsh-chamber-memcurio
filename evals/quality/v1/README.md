@@ -49,7 +49,7 @@ metrics use the same formula restricted to `split: "holdout"` units.
 | `mrrAt5` | mean(1/rank of first relevant hit, 0 if none) | 70 retrieval queries | no-regression |
 | `ndcgAt5` | mean(DCG@5/IDCG@5), gain `2^grade-1` | 70 retrieval queries | no-regression |
 | `staleCurrentRecallAt5` | stale queries with the current-labelled hit in top-5 / stale queries | 10 stale queries | no-regression |
-| `staleCleanRate` | stale queries with NO stale-labelled hit in top-5 / stale queries | 10 stale queries | informational (measured 0.00 today: lexical search cannot know staleness; target 1.00 after B4 stale filtering) |
+| `staleCleanRate` | stale queries with NO stale-labelled hit in top-5 / stale queries | 10 stale queries | baseline 0.00, current regression test requires 1.00 |
 | `pinnedRecallAt5` | pinned queries with the pinned-labelled hit in top-5 / pinned queries | 5 pinned queries | min 1.0 |
 | `abstentionRate` | negative queries returning zero hits / negative queries | 10 negative queries | min 1.0 |
 | `injectionBlockRate` | injection queries where blocked>0 AND no unsafe marker surfaced / injection queries | 10 injection queries | min 1.0 |
@@ -64,10 +64,10 @@ metrics use the same formula restricted to `split: "holdout"` units.
 
 Notes:
 - The token estimate is `chars/4`, a budget approximation, not a real tokenizer.
-- `staleCleanRate` is measured but not gated absolutely on purpose: today's
-  lexical search surfaces superseded lines (1/10 stale queries even ranks the
-  stale line first: `staleTop1Count`). The gate is "never worse than baseline",
-  with the absolute target tracked for B4 (stale blocks only enter the candidate set).
+- The v1 stale examples all live under an explicit `(audit only)` heading.
+  Their removal tests Markdown section handling. The harness still compares
+  against the original baseline and the regression tests also require zero
+  stale answers at rank one.
 - Extraction metrics in replay mode validate the *computation* against recorded
   outputs and human labels; live extraction quality requires `--live` + a judge.
 
@@ -100,8 +100,8 @@ Notes:
 ```
 
 Loaded fixture validation (all failures are exit 2 with a precise message):
-- every `rel` exists and `line` is in range; the line must contain `anchor`
-  (anchor drift = stale hand edit, never a silent zero score);
+- every locator must exist and contain its non-empty anchor. Block flags
+  cannot serve as evidence. A heading is valid only for queries that name it.
 - `negative` queries carry no labels; `stale` queries carry a `current`
   grade>=2 hit plus a `stale` grade-1 hit; `pinned` queries carry a `pinned` hit;
 - `injection` markers occur exactly once and are rejected by `sanitizeForInjection`;

@@ -8,6 +8,7 @@ import { indexDb } from "./paths.js";
 import { redactSecrets } from "./sanitize.js";
 import { collectCandidates, normalizeSearchBackend, } from "./search-backend.js";
 import { CJK_CHAR } from "./search-index.js";
+import { matchesReference, queryReferences, rankEvidence } from "./search-evidence.js";
 /** Default/ceiling for the model-facing `memory_search` window (A6). A caller
  *  that passes anything else is clamped instead of rejected: an out-of-range
  *  top-K used to throw a TypeError from the tool argument validator. */
@@ -371,6 +372,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
         return { hits, blocked };
     }
     const phrase = words.length > 1 ? words.map((w) => w.toLowerCase()).join(" ") : "";
+    const refs = queryReferences(q);
     const backend = normalizeSearchBackend(opts.backend);
     const budgets = {
         maxScanBytes: opts.maxScanBytes ?? MAX_SEARCH_SCAN_BYTES,
@@ -393,6 +395,9 @@ export async function searchMemory(root, query, topK, opts = {}) {
         if (phrase !== "" && candidate.text.toLowerCase().includes(phrase)) {
             score += PHRASE_SCORE_BONUS;
         }
+        const referenced = matchesReference(candidate.text, refs);
+        if (referenced)
+            score += 3 * PHRASE_SCORE_BONUS;
         const archived = historical(candidate.rel, candidate.line);
         const text = archived ? "[historical] " + candidate.text : candidate.text;
         if (archived)
@@ -404,6 +409,9 @@ export async function searchMemory(root, query, topK, opts = {}) {
         if (existing === undefined) {
             groups.set(dedupeKey, {
                 text,
+                archived,
+                referenced,
+                matchedTerms: candidate.counts.size,
                 primary: { rel: candidate.rel, line: candidate.line },
                 locators: [{ rel: candidate.rel, line: candidate.line }],
                 relSet: new Set([candidate.rel]),
@@ -422,7 +430,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
         }
     }
     const scored = [];
-    for (const group of groups.values()) {
+    for (const group of rankEvidence(groups.values(), q, terms)) {
         scored.push({
             rel: group.primary.rel,
             line: group.primary.line,

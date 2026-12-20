@@ -1,0 +1,152 @@
+/** Keep punctuation for ranking only. Word splitting conflates e.g. BUG-1
+ * and BUG-12 and drops a one-digit suffix altogether. */
+const REFERENCE = /\b(?:[\w.-]{1,80}\.[a-z]{1,12}:\d{1,9}(?:-\d{1,9})?|[a-z][a-z0-9]{0,23}-\d{1,10})\b/gi;
+export function queryReferences(query) {
+    return new Set((query.slice(0, 2048).match(REFERENCE) ?? []).slice(0, 8).map((s) => s.toLowerCase()));
+}
+export function matchesReference(text, refs) {
+    if (!refs.size)
+        return false;
+    for (const [ref] of text.matchAll(REFERENCE)) {
+        if (refs.has(ref.toLowerCase()))
+            return true;
+    }
+    return false;
+}
+const HISTORY = /历史|当时|曾经|原先|旧版|\b(?:historical|originally|previously)\b/i;
+const CURRENT = /当前|最新|现在|是否已|现行|\b(?:current|currently|latest|now|fixed)\b/i;
+const QUESTION = /[?？]$/;
+const ANSWER = /支持|可用|已确认|不兼容|\b(?:supports?|available|verified|confirmed)\b/i;
+const TEST_FILE = /\b([\w-]{2,80})\.(?:test|spec)\.[a-z0-9]+\b([^。；;\n]{0,64})/gi;
+const IMPLEMENTATION = /\b([\w-]{2,80})\.[a-z]{1,12}\b(?!\.)/gi;
+const PASS = /全绿|测试通过|\b(?:passed|pass|green)\b/i;
+const FAILED = /失败|未通过|\b(?:fail(?:ed|ure|s)?|not|never)\b/i;
+const REVIEWED = /过期|已存在|实测|已验证|已移除|已删除|\b(?:verified|removed|obsolete|outdated|deprecated)\b/i;
+const MISSING = /(?:缺少|没有|无|\b(?:no|missing|without)\s+)\s*([a-z][\w-]{1,63})\s+(api|cli|sdk|plugin|command|tool)\b/gi;
+const VERSION = /\bv?\d+\.\d+\.\d+(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)?\b/gi;
+const ACTUAL = /(?:实际|实测|\bactual(?:ly)?\b)\s*([a-z][\w-]{1,63})\s*[=:：]\s*/i;
+const PACKAGE_FIELD = /(@[\w.-]+\/[\w.*-]+)\s+([a-z][\w-]{1,63})\b/gi;
+const ALTERNATIVE_WEIGHT = 0.1;
+function fieldName(name) {
+    return name.toLowerCase().replace(/dependenc(?:y|ies)$/, "deps");
+}
+/** A source reference in the query and a correction in that exact source
+ * must agree on both the field and the displaced version. A larger version,
+ * a filename order or a timestamp alone does not establish replacement. */
+function recordCorrection(text, terms, query, replaced) {
+    const assignment = ACTUAL.exec(text);
+    if (!assignment?.[1])
+        return;
+    const field = fieldName(assignment[1]);
+    if (!terms.some((term) => fieldName(term) === field))
+        return;
+    const value = text.slice(assignment.index + assignment[0].length);
+    const current = value.match(VERSION)?.[0];
+    if (!current || !value.startsWith(current))
+        return;
+    const old = new Set(text.slice(0, assignment.index).match(VERSION));
+    if (old.size !== 1 || old.has(current))
+        return;
+    const version = [...old][0];
+    // Only the query can bind a scoped package to the corrected field.
+    let scoped = false;
+    for (const [, pkg, key] of query.matchAll(PACKAGE_FIELD)) {
+        if (!pkg || !key || fieldName(key) !== field)
+            continue;
+        replaced.add(pkg.toLowerCase() + "@" + version);
+        scoped = true;
+    }
+    if (!scoped)
+        replaced.add(field + "@" + version);
+}
+function matchesCorrection(text, replaced) {
+    if (!replaced.size)
+        return false;
+    const versions = new Set(text.match(VERSION));
+    if (versions.size !== 1)
+        return false;
+    const version = [...versions][0];
+    for (const [word] of text.matchAll(/@[\w.-]+\/[\w.*-]+|\b[a-z][\w-]{1,63}\b/gi)) {
+        if (replaced.has(fieldName(word) + "@" + version))
+            return true;
+    }
+    return false;
+}
+/** Inferences affect only ranking for this query. A historical lookup can
+ * still retrieve the original report and no inference mutates the store. */
+export function rankEvidence(groups, query, terms) {
+    const entries = [...groups];
+    if (HISTORY.test(query))
+        return entries;
+    const currentOnly = CURRENT.test(query);
+    if (entries.length < 2)
+        return currentOnly ? entries.filter((entry) => !entry.archived) : entries;
+    const tested = new Map();
+    const replaced = new Set();
+    const answered = new Set();
+    const question = /是否|能否|可否|[?？]|\b(?:does|do|can|is|are)\b/i.test(query);
+    const subjects = new Set(terms.filter((term) => /^[a-z][\w-]{3,}$/i.test(term) && !/^(?:does|supports?|available|with|this|that)$/i.test(term)));
+    for (const entry of entries) {
+        if (entry.archived || entry.pending || QUESTION.test(entry.text.trimEnd()))
+            continue;
+        if (entry.referenced) {
+            recordCorrection(entry.text, terms, query.slice(0, 2048), replaced);
+        }
+        if (question && ANSWER.test(entry.text)) {
+            for (const [word] of entry.text.toLowerCase().matchAll(/\b[a-z]\w+\b/g)) {
+                if (subjects.has(word))
+                    answered.add(word);
+            }
+        }
+        if (!PASS.test(entry.text) || entry.text.match(MISSING))
+            continue;
+        // A generic suite for the same word is insufficient. Require either
+        // an interface-specific suite or a matching implementation file.
+        const files = new Set(Array.from(entry.text.matchAll(IMPLEMENTATION), (m) => m[1]?.toLowerCase()));
+        for (const [, stem, result] of entry.text.matchAll(TEST_FILE)) {
+            if (!result || !PASS.test(result) || FAILED.test(result))
+                continue;
+            const name = stem?.toLowerCase();
+            if (!name || !(files.has(name) || /-(?:api|cli|sdk|plugin|command|tool)$/.test(name)))
+                continue;
+            if ((tested.get(name)?.score ?? 0) < entry.score)
+                tested.set(name, entry);
+        }
+    }
+    for (const entry of entries) {
+        if (entry.archived || entry.pending)
+            continue;
+        if (QUESTION.test(entry.text.trimEnd())) {
+            if (answered.size && entry.text.toLowerCase().match(/\b[a-z]\w+\b/g)?.some((word) => answered.has(word))) {
+                entry.score *= ALTERNATIVE_WEIGHT;
+            }
+            continue;
+        }
+        if (!entry.referenced && matchesCorrection(entry.text, replaced))
+            entry.score *= ALTERNATIVE_WEIGHT;
+        if (!tested.size || REVIEWED.test(entry.text))
+            continue;
+        for (const [, name, kind] of entry.text.toLowerCase().matchAll(MISSING)) {
+            if (!name || !kind || !terms.includes(name))
+                continue;
+            const result = tested.get(name + "-" + kind) ?? tested.get(name);
+            if (!result || result === entry)
+                continue;
+            result.score = Math.max(result.score, entry.score);
+            entry.score *= ALTERNATIVE_WEIGHT;
+            break;
+        }
+    }
+    // Avoid filling a precise result with weak, single-word matches. Preserve
+    // short queries, exact references and notes awaiting consolidation.
+    let strongest = 0;
+    for (const entry of entries) {
+        if (!entry.archived && !entry.pending && entry.matchedTerms >= 3)
+            strongest = Math.max(strongest, entry.score);
+    }
+    return entries.filter((entry) => {
+        if (entry.archived)
+            return !currentOnly;
+        return entry.pending || entry.referenced || entry.matchedTerms > 1 || entry.score >= strongest / 5;
+    });
+}

@@ -1,5 +1,23 @@
 # FTS5 检索后端预览评估（A/B）
 
+## 时效性修复复验
+
+两种后端共用证据排序。下表用[同一份修正后的 v2 样本](../evals/quality/v2/README.md#evidence-corrections-and-comparison)比较，前一版取自 `2366e2e`。同一查询返回任一已标过期的行就计为混入旧答案。当前评分还检查其他题目标出的过期行，相关度只认本题标注。
+
+| 检索版本 | 常规 Recall@5 | 现行答案进入前五 | 旧答案进入前五 | 旧答案排第一 | 返回量均值（估算 token） |
+|---|---:|---:|---:|---:|---:|
+| 前一版 lexical | 81/81 | 9/10 | 6/10 | 5/10 | 180.32 |
+| 当前 lexical | 81/81 | 10/10 | 0/10 | 0/10 | 167.49 |
+| 当前 FTS5 | 81/81 | 10/10 | 0/10 | 0/10 | 168.49 |
+
+修正前的评测把三个现行答案指向小标题，一个指向空行。用未经修改的旧评测器、样本和基线对照，代码单独将现行答案召回从 7/10 提到 8/10，常规召回保持 79/81。修正标注和补齐原有脱敏证据带来的收益单独统计。
+
+本轮两种后端均通过原门槛，FTS5 回退次数为零。使用下方复跑命令时可去掉 `--no-gate`。默认仍为 lexical。两个后端在英文词中间的子串召回仍有差异。开发时核对过这些样本，含留出题，结果仅用于回归。
+
+## 原始 A/B 记录（修复前）
+
+下文保留旧版样本的测量值、当时的门槛判定与方案。当前结果以上表为准。
+
 > 范围：B5 检索后端 `lexical`（默认、参考行为）与 `fts5`（`memory_fts` 派生索引）在确定性 eval harness 上的 A/B。
 > 数据：`evals/quality/v2`（de-identified real-session 切片，单操作者；125 queries / 27 holdout，语料 15 docs / 368 行（MEMORY.md 179 行））。v2 manifest 明确该 fixture 是「harness validation + single-operator baseline，不是一般化质量结论」，本文所有数字只在这一范围内成立。
 > 复跑：`bun run scripts/eval-retrieval.ts --quality-dir evals/quality/v2 --backend lexical|fts5 --no-gate --out <dir>`（`--no-gate` 只放行 exit code，report.status 仍为 fail；harness 默认仍是 lexical；`--update-baseline` 与 `--backend fts5` 组合被拒绝，exit 2）。

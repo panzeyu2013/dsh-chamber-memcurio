@@ -13,6 +13,7 @@ import {
   type SearchBudgets,
 } from "./search-backend.js";
 import { CJK_CHAR } from "./search-index.js";
+import { matchesReference, queryReferences, rankEvidence } from "./search-evidence.js";
 
 export interface MemoryHit {
   rel: string;
@@ -472,6 +473,7 @@ export async function searchMemory(
     return { hits, blocked };
   }
   const phrase = words.length > 1 ? words.map((w) => w.toLowerCase()).join(" ") : "";
+  const refs = queryReferences(q);
   const backend = normalizeSearchBackend(opts.backend);
   const budgets: SearchBudgets = {
     maxScanBytes: opts.maxScanBytes ?? MAX_SEARCH_SCAN_BYTES,
@@ -485,7 +487,17 @@ export async function searchMemory(
   // Score every candidate line, then de-duplicate by exact text across the
   // whole workspace: identical boilerplate lines collapse into one hit with a
   // locator list, so they cannot crowd out distinct facts in a top-K window.
-  interface ScoredGroup { text: string; primary: { rel: string; line: number }; locators: Array<{ rel: string; line: number }>; relSet: Set<string>; score: number; pending: boolean }
+  interface ScoredGroup {
+    text: string;
+    primary: { rel: string; line: number };
+    locators: Array<{ rel: string; line: number }>;
+    relSet: Set<string>;
+    score: number;
+    pending: boolean;
+    archived: boolean;
+    referenced: boolean;
+    matchedTerms: number;
+  }
   const groups = new Map<string, ScoredGroup>();
   const { visible, historical } = memoryVisibility(root);
   for (const candidate of candidates) {
@@ -498,6 +510,8 @@ export async function searchMemory(
     if (phrase !== "" && candidate.text.toLowerCase().includes(phrase)) {
       score += PHRASE_SCORE_BONUS;
     }
+    const referenced = matchesReference(candidate.text, refs);
+    if (referenced) score += 3 * PHRASE_SCORE_BONUS;
     const archived = historical(candidate.rel, candidate.line);
     const text = archived ? "[historical] " + candidate.text : candidate.text;
     if (archived) score *= 0.8;
@@ -507,6 +521,9 @@ export async function searchMemory(
     if (existing === undefined) {
       groups.set(dedupeKey, {
         text,
+        archived,
+        referenced,
+        matchedTerms: candidate.counts.size,
         primary: { rel: candidate.rel, line: candidate.line },
         locators: [{ rel: candidate.rel, line: candidate.line }],
         relSet: new Set([candidate.rel]),
@@ -525,7 +542,7 @@ export async function searchMemory(
   }
 
   const scored: MemoryHit[] = [];
-  for (const group of groups.values()) {
+  for (const group of rankEvidence(groups.values(), q, terms)) {
     scored.push({
       rel: group.primary.rel,
       line: group.primary.line,

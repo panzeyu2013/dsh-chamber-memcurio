@@ -659,6 +659,8 @@ export async function addAdHocNote(root: string, content: string, kind?: AdHocNo
   // 文件写入 extensions/ad_hoc/notes/ + DB 行 + audit("adhoc.note", kind, filename)
 export function listAdHocNotes(root: string): AdHocNote[]                    // DB 行，created_at ASC
 export function pendingAdHocNotes(root: string, opts?: { adopt?: boolean; settle?: boolean }): Promise<AdHocNote[]>
+  // 已撤销或修订记录带 invalidatedAt 的笔记仅留作审计。原地编辑和孤儿采纳都不会让旧 ID 重新进入整合。
+  // 提交前再次核查已应用笔记的失效状态。若用户要求重新记住相同内容，应新建 remember 笔记。
   // 未应用行 + 文件内容与 DB 行不一致（被原地编辑）的行 → 重新合并（codex 式 diff 语义）；
   //   settle（默认 true，直接调用会清理缺失文件的行；dry-run/plan 显式传 false 保持纯只读）：
   //   文件缺失/不可解析（非规范文件名、符号链接逃逸）的行跳过
@@ -943,6 +945,13 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
 ```
 
 ### src/core/search.ts（新，读路径检索）
+
+两种后端共用下列检索规则。规则只影响本次查询和读取，不写入失效记录，也不改变保留策略。
+
+- 手册中以 `(audit only)` 或 `（仅供审计）` 结尾的 Markdown 标题及其子章节退出搜索，直到同级或更高级标题。围栏代码块中的示例标题无效。直接读取原行仍会显示 `[historical]`。只有审计章节引用的会话摘要和派生摘要中没有现行副本的相同条目也退出检索。
+- `stale: true` 的未固定块继续隐藏。固定的过期块保留历史标识。询问当前、最新或修复状态时排除这些历史命中，明确询问历史时保留。多个块共享的会话摘要有现行引用时仍然可见。
+- 查询中的完整编号和文件行号范围额外加分。同主题的回答优先于提问，同名实现通过测试的证据优先于未经核实的接口缺失记录，带来源定位的版本更正优先于同字段旧值。版本更正要求明确列出旧值和实际赋值，允许降级。这些线索无法验证任意语义冲突。
+- 若一行匹配至少三个不同检索词，得分低于此类现行行最高分五分之一的单词命中会被过滤。待整合笔记、完整编号和文件行号命中保留。用更短的查询或明确的历史查询可以查阅替代证据。只有最终返回的命中计入使用量。
 
 ```ts
 export interface MemoryHit {
