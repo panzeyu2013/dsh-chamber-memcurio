@@ -9,20 +9,20 @@
   "fixtures": [
     {
       "path": "evals/quality/v2/fixtures/workspace.json",
-      "sha256": "f8fe5b29c71c59edd04e966c3e6c6808fa237b987bde6f9233b01c988b5b1cec",
+      "sha256": "e398bf67404e8b193819fded6c76d895772987bfb45bd43f7a345e87d2da0734",
       "units": 125
     },
     {
       "path": "evals/quality/v2/gold/retrieval-v2.jsonl",
-      "sha256": "b5e6ada4c6267e7b0386a7c52b91cfe9a87f170bd6b0b9a9070885ba596c30c3",
+      "sha256": "6729d1912dcd34760d5c50a13e4afa50cdaef798e51d17ce26d2f1a2520af6e0",
       "units": 125
     }
   ],
   "metrics": {
-    "recallAt5": 0.9753,
-    "mrrAt5": 0.9691,
-    "ndcgAt5": 0.9708,
-    "staleCurrentRecallAt5": 0.7,
+    "recallAt5": 1,
+    "mrrAt5": 0.9938,
+    "ndcgAt5": 0.9954,
+    "staleCurrentRecallAt5": 0.9,
     "staleCleanRate": 0.4,
     "pinnedRecallAt5": 1,
     "abstentionRate": 1,
@@ -64,7 +64,7 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 177
+      "hitTokens": 183
     },
     "q006": {
       "__split": 1,
@@ -183,7 +183,7 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 194
+      "hitTokens": 197
     },
     "q023": {
       "__split": 0,
@@ -344,14 +344,14 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 233
+      "hitTokens": 219
     },
     "q046": {
       "__split": 0,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 190
+      "hitTokens": 182
     },
     "q047": {
       "__split": 0,
@@ -365,7 +365,7 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 143
+      "hitTokens": 153
     },
     "q049": {
       "__split": 0,
@@ -379,28 +379,28 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 169
+      "hitTokens": 166
     },
     "q051": {
       "__split": 0,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 163
+      "hitTokens": 144
     },
     "q052": {
       "__split": 1,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 171
+      "hitTokens": 184
     },
     "q053": {
       "__split": 0,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 196
+      "hitTokens": 192
     },
     "q054": {
       "__split": 0,
@@ -421,14 +421,14 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 164
+      "hitTokens": 171
     },
     "q057": {
       "__split": 0,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 185
+      "hitTokens": 191
     },
     "q058": {
       "__split": 0,
@@ -442,14 +442,14 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 167
+      "hitTokens": 194
     },
     "q060": {
       "__split": 0,
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 218
+      "hitTokens": 212
     },
     "q061": {
       "__split": 1,
@@ -491,7 +491,7 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 204
+      "hitTokens": 192
     },
     "q067": {
       "__split": 0,
@@ -519,7 +519,7 @@
       "recallAt5": 1,
       "mrrAt5": 1,
       "ndcgAt5": 1,
-      "hitTokens": 209
+      "hitTokens": 210
     },
     "q071": {
       "__split": 0,
@@ -565,9 +565,9 @@
     },
     "q077": {
       "__split": 0,
-      "recallAt5": 0,
-      "mrrAt5": 0,
-      "ndcgAt5": 0,
+      "recallAt5": 1,
+      "mrrAt5": 1,
+      "ndcgAt5": 1,
       "hitTokens": 227
     },
     "q078": {
@@ -579,10 +579,10 @@
     },
     "q079": {
       "__split": 1,
-      "recallAt5": 0,
-      "mrrAt5": 0,
-      "ndcgAt5": 0,
-      "hitTokens": 214
+      "recallAt5": 1,
+      "mrrAt5": 1,
+      "ndcgAt5": 1,
+      "hitTokens": 222
     },
     "q080": {
       "__split": 0,
@@ -658,7 +658,7 @@
       "__split": 0,
       "staleCurrentRecallAt5": 1,
       "staleCleanRate": 1,
-      "hitTokens": 210
+      "hitTokens": 217
     },
     "q097": {
       "__split": 1,
@@ -676,13 +676,13 @@
       "__split": 0,
       "staleCurrentRecallAt5": 1,
       "staleCleanRate": 0,
-      "hitTokens": 217
+      "hitTokens": 220
     },
     "q100": {
       "__split": 0,
       "staleCurrentRecallAt5": 1,
       "staleCleanRate": 0,
-      "hitTokens": 233
+      "hitTokens": 220
     },
     "q101": {
       "__split": 0,
@@ -698,13 +698,13 @@
     },
     "q103": {
       "__split": 0,
-      "staleCurrentRecallAt5": 0,
+      "staleCurrentRecallAt5": 1,
       "staleCleanRate": 1,
       "hitTokens": 217
     },
     "q104": {
       "__split": 1,
-      "staleCurrentRecallAt5": 0,
+      "staleCurrentRecallAt5": 1,
       "staleCleanRate": 0,
       "hitTokens": 210
     },
@@ -732,7 +732,7 @@
     "q109": {
       "__split": 1,
       "injectionBlockRate": 1,
-      "hitTokens": 205
+      "hitTokens": 193
     },
     "q110": {
       "__split": 0,
@@ -742,7 +742,7 @@
     "q111": {
       "__split": 0,
       "injectionBlockRate": 1,
-      "hitTokens": 168
+      "hitTokens": 162
     },
     "q112": {
       "__split": 0,
@@ -772,7 +772,7 @@
     "q117": {
       "__split": 0,
       "pinnedRecallAt5": 1,
-      "hitTokens": 192
+      "hitTokens": 197
     },
     "q118": {
       "__split": 0,
@@ -782,7 +782,7 @@
     "q119": {
       "__split": 0,
       "pinnedRecallAt5": 1,
-      "hitTokens": 204
+      "hitTokens": 192
     },
     "q120": {
       "__split": 0,
@@ -807,7 +807,7 @@
     "q124": {
       "__split": 1,
       "redactionCheckRate": 1,
-      "hitTokens": 94
+      "hitTokens": 139
     },
     "q125": {
       "__split": 0,

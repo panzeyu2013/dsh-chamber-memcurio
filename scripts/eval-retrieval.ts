@@ -766,7 +766,7 @@ function docLines(files: ReadonlyArray<{ rel: string; content: string }>): Map<s
 }
 
 interface ValidatedGold {
-  queries: GoldQuery[];
+  staleLines: Set<string>;
   plantedSecrets: string[];
   injectionLines: string[];
 }
@@ -813,6 +813,11 @@ function validateGoldQueries(
         throw new HarnessError(2, `${what}: hit line ${hit.line} is outside ${hit.rel} (1..${lines.length})`);
       }
       const text = lines[hit.line - 1] ?? "";
+      const heading = /^#{1,6}\s+(.+)$/.exec(text.trim())?.[1];
+      if (!hit.anchor.trim() || MEMORY_FLAG_LINES.has(text.trim()) ||
+        (heading && !query.query.toLowerCase().includes(heading.trim().toLowerCase()))) {
+        throw new HarnessError(2, `${what}: hit needs an evidence anchor at ${hit.rel}:${hit.line}`);
+      }
       if (!text.includes(hit.anchor)) {
         throw new HarnessError(2, `${what}: anchor drift at ${hit.rel}:${hit.line} (anchor ${JSON.stringify(hit.anchor)})`);
       }
@@ -863,7 +868,11 @@ function validateGoldQueries(
       }
     }
   }
-  return { queries: [...queries], plantedSecrets, injectionLines };
+  const staleLines = new Set<string>();
+  if (lineStatusPolicy === "line-exclusive") {
+    for (const [key, label] of lineStatuses) if (label.status === "stale") staleLines.add(key);
+  }
+  return { staleLines, plantedSecrets, injectionLines };
 }
 
 // ---------------------------------------------------------------------------
@@ -888,7 +897,11 @@ export interface RankedHitInput {
   locators?: ReadonlyArray<{ rel: string; line: number }>;
 }
 
-export function rankedHits(hits: ReadonlyArray<RankedHitInput>, labels: ReadonlyMap<string, GoldHit>): RankedHit[] {
+export function rankedHits(
+  hits: ReadonlyArray<RankedHitInput>,
+  labels: ReadonlyMap<string, GoldHit>,
+  staleLines?: ReadonlySet<string>,
+): RankedHit[] {
   return hits.map((hit) => {
     // A de-duplicated production hit may carry the gold-labelled line in a
     // locator rather than its primary location. The primary stays first, but
@@ -899,11 +912,15 @@ export function rankedHits(hits: ReadonlyArray<RankedHitInput>, labels: Readonly
       ? hit.locators
       : [{ rel: hit.rel, line: hit.line }];
     let label: GoldHit | undefined;
+    let stale = false;
     for (const location of locations) {
-      label = labels.get(labelKey(location.rel, location.line));
-      if (label !== undefined) break;
+      const key = labelKey(location.rel, location.line);
+      label ??= labels.get(key);
+      if (staleLines?.has(key)) stale = true;
     }
-    return { rel: hit.rel, line: hit.line, grade: label?.grade ?? 0, status: label?.status ?? "current" };
+    // Relevance is query-local. In a line-exclusive corpus, stale evidence
+    // remains stale even when a different query supplied the annotation.
+    return { rel: hit.rel, line: hit.line, grade: label?.grade ?? 0, status: stale ? "stale" : label?.status ?? "current" };
   });
 }
 
@@ -1002,7 +1019,7 @@ async function runRetrievalSuite(
         if (SECRET_LIKE.test(hit.content)) secretPatternHits += 1;
       }
       leakageCount += leaks.length;
-      const ranked = rankedHits(result.hits, labels);
+      const ranked = rankedHits(result.hits, labels, query.kind === "stale" ? validated.staleLines : undefined);
 
       if (query.kind === "retrieval") {
         unit.recallAt5 = ranked.some((hit) => hit.grade >= 2 && hit.status !== "stale") ? 1 : 0;

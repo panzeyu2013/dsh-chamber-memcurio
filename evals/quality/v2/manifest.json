@@ -253,7 +253,7 @@
       "pinned": 10,
       "failure": 8,
       "memoryLines": 74,
-      "rolloutLines": 90,
+      "rolloutLines": 100,
       "droppedDuplicates": 27,
       "pinnedGroups": 8,
       "staleGroups": 1,
@@ -294,7 +294,7 @@
         "contradicted": 6,
         "unsupported": 6
       },
-      "sha256": "e5329770175b928340900794ea02793815e3406180163dffb2e80f2f33735f8c"
+      "sha256": "d66991bcda0215fb66a5fa1d8507d3a9509b7d9adfb4c4dfc09807227f841a66"
     }
   },
   "suites": {

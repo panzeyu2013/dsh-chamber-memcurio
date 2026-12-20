@@ -45,7 +45,7 @@ const MAX_LINE_CHARS = 180;
 const MEMORY_KNOWLEDGE_PER_SESSION = 5;
 const MEMORY_PINNED_PER_SESSION = 2;
 const MEMORY_FAILURE_PER_SESSION = 1;
-const ROLLOUT_LINES_PER_SESSION = 8;
+const ROLLOUT_LINES_PER_SESSION = 9;
 const ROLLOUT_DOC_LIMIT = 12;
 const SESSION_COUNT = 12;
 /** v12 MEMORY.md block header flags (src/core/capacity.ts parseBlockHeaderFlags).
