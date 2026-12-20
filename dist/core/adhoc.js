@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Index, isPendingNote } from "./db.js";
+import { invalidatedNoteIds } from "./memory-lifecycle.js";
 import { indexDb, ensureLayout, adHocNotesDir, resolveWorkspacePath } from "./paths.js";
 import { newEntryId } from "./ids.js";
 import { redactSecrets, sanitizeForInjection } from "./sanitize.js";
@@ -358,18 +359,27 @@ export async function pendingAdHocNotes(root, opts) {
     ensureAdHocInstructions(root);
     const adoptOrphans = opts?.adopt ?? true;
     const settleMissing = opts?.settle ?? true;
-    const rows = await listAdHocNotes(root);
+    const inventory = await Index.create(indexDb(root));
+    let rows;
+    let invalidated;
+    try {
+        rows = inventory.noteList();
+        invalidated = invalidatedNoteIds(inventory);
+    }
+    finally {
+        inventory.close();
+    }
     const out = [];
     const seen = new Set();
     const settleIds = [];
     const remergeRejects = [];
     for (const row of rows) {
         seen.add(row.filename);
-        // A revoked note (B7) is permanently out of the merge pipeline: its file is
+        // A revoked or superseded note is out of the merge pipeline: its file is
         // kept, but it is never reported as pending and never settled. Adding its
         // filename to `seen` above is what keeps adoption from re-importing the
         // still-present file as a brand-new note.
-        if (row.revokedAt !== null) {
+        if (row.revokedAt !== null || invalidated.has(row.id)) {
             continue;
         }
         const path = noteFilePathLenient(root, row.filename);

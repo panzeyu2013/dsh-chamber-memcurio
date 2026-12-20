@@ -13,6 +13,25 @@ export function noteRevision(idx, id) {
     const json = idx.metaGet(revisionPrefix + id);
     return json ? JSON.parse(json) : undefined;
 }
+/** The file stays on disk for audit. Editing it after a forget must not
+ * allow that note ID to re-enter Phase 2. A fresh remember gets a new ID. */
+export function invalidatedNoteIds(idx) {
+    const ids = new Set();
+    const rows = idx.driver.all("SELECT key, value FROM meta WHERE key GLOB 'note_revision:*'");
+    for (const { key, value } of rows) {
+        const id = key.slice(revisionPrefix.length);
+        try {
+            const entry = JSON.parse(value);
+            if (entry.id !== id || entry.invalidatedAt !== undefined)
+                ids.add(id);
+        }
+        catch {
+            // Isolate a corrupt ledger entry without reactivating its source.
+            ids.add(id);
+        }
+    }
+    return ids;
+}
 export function retiredLines(idx) {
     const rows = idx.driver.all("SELECT key, value FROM meta WHERE key GLOB 'retired_lines:*'");
     return new Map(rows.map((r) => [r.key.slice(retiredPrefix.length), new Set(JSON.parse(r.value))]));

@@ -12,6 +12,9 @@ export interface NoteRevision {
     invalidatedBy?: string[];
 }
 export declare function noteRevision(idx: Index, id: string): NoteRevision | undefined;
+/** The file stays on disk for audit. Editing it after a forget must not
+ * allow that note ID to re-enter Phase 2. A fresh remember gets a new ID. */
+export declare function invalidatedNoteIds(idx: Index): Set<string>;
 type Retired = Map<string, Set<string>>;
 export declare function retiredLines(idx: Index): Retired;
 export declare function purgeRetiredLines(idx: Index, filename: string): void;

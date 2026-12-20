@@ -31,6 +31,26 @@ export function noteRevision(idx: Index, id: string): NoteRevision | undefined {
   return json ? JSON.parse(json) as NoteRevision : undefined;
 }
 
+/** The file stays on disk for audit. Editing it after a forget must not
+ * allow that note ID to re-enter Phase 2. A fresh remember gets a new ID. */
+export function invalidatedNoteIds(idx: Index): Set<string> {
+  const ids = new Set<string>();
+  const rows = idx.driver.all<{ key: string; value: string }>(
+    "SELECT key, value FROM meta WHERE key GLOB 'note_revision:*'",
+  );
+  for (const { key, value } of rows) {
+    const id = key.slice(revisionPrefix.length);
+    try {
+      const entry = JSON.parse(value) as NoteRevision;
+      if (entry.id !== id || entry.invalidatedAt !== undefined) ids.add(id);
+    } catch {
+      // Isolate a corrupt ledger entry without reactivating its source.
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
 type Retired = Map<string, Set<string>>;
 
 export function retiredLines(idx: Index): Retired {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { NOTE_DIR, safeNoteText } from "./adhoc.js";
 import type { AdHocNoteRow, Index } from "./db.js";
+import { noteRevision } from "./memory-lifecycle.js";
 import { listWorkspaceFiles, loadBaseline, readWorkspaceText } from "./workspace.js";
 
 function digest(value: unknown): string {
@@ -47,6 +48,7 @@ export function notesCurrent(root: string, idx: Index, notes: readonly AdHocNote
   return notes.every((note) => {
     const row = idx.noteGet(note.id);
     return row?.revokedAt === null && row.filename === note.filename &&
+      (!row.applied || noteRevision(idx, row.id)?.invalidatedAt === undefined) &&
       row.kind === note.kind && row.applied === note.applied &&
       safeNoteText(root, note.filename) === note.content;
   });

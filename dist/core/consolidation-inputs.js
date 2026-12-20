@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NOTE_DIR, safeNoteText } from "./adhoc.js";
+import { noteRevision } from "./memory-lifecycle.js";
 import { listWorkspaceFiles, loadBaseline, readWorkspaceText } from "./workspace.js";
 function digest(value) {
     return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -39,6 +40,7 @@ export function notesCurrent(root, idx, notes) {
     return notes.every((note) => {
         const row = idx.noteGet(note.id);
         return row?.revokedAt === null && row.filename === note.filename &&
+            (!row.applied || noteRevision(idx, row.id)?.invalidatedAt === undefined) &&
             row.kind === note.kind && row.applied === note.applied &&
             safeNoteText(root, note.filename) === note.content;
     });

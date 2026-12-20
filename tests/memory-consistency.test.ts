@@ -147,6 +147,51 @@ test("forget survives unrelated purge, summary initialization and rule replay", 
   expect((await integrationSearch(root, fact)).hits).toEqual([]);
 });
 
+test("editing a forgotten file cannot submit its old ID again, even through adoption", async () => {
+  const first = await integrationRemember(root, fact);
+  await run();
+  const forget = await integrationRemember(root, "Forget this theme", "forget");
+  await simulate(diff, turn(write("MEMORY.md", "")), turn(finish([forget.filename])));
+  const archived = notes + "/" + first.filename;
+  writeWorkspaceText(root, archived, "Restored " + fact);
+  expect((await planConsolidation(root)).notes).toEqual([]);
+  const live = await integrationRemember(root, "Unrelated fact");
+  await run({
+    name: "inspect",
+    async consolidate(input) {
+      expect(input.workspace[archived]).toBeUndefined();
+      expect(input.notes.map((note) => note.filename)).toEqual([live.filename]);
+      return new RuleConsolidateProvider().consolidate(input);
+    },
+  });
+  expect(db.noteList()).toHaveLength(3);
+  expect(noteRevision(db, first.id)?.invalidatedBy).toEqual([forget.id]);
+  expect(book()).not.toContain(fact);
+  const fresh = await integrationRemember(root, fact);
+  expect(fresh.id).not.toBe(first.id);
+  await run();
+  expect(book()).toContain(fact);
+});
+
+test("an invalidation while an applied note edit is being merged cancels publication", async () => {
+  const first = await integrationRemember(root, fact);
+  await run();
+  const original = book();
+  writeWorkspaceText(root, notes + "/" + first.filename, "Replacement");
+  await expect(run({
+    name: "concurrent-forget",
+    async consolidate(input) {
+      db.metaSet("note_revision:" + first.id, JSON.stringify({
+        ...noteRevision(db, first.id), invalidatedAt: new Date().toISOString(),
+      }));
+      return { edits: [{ rel: "MEMORY.md", content: original.replace(fact, "Replacement") }],
+        report: "", rejected: [], consumedNoteFilenames: input.notes.map((note) => note.filename) };
+    },
+  })).rejects.toThrow(/changed/);
+  expect(book()).toBe(original);
+  expect((await planConsolidation(root)).notes).toEqual([]);
+});
+
 test("an explicit correction masks exact removed lines in its cited evidence across later projections", async () => {
   const { rel } = seed();
   await run();
