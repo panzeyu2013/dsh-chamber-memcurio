@@ -434,7 +434,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
         }
     }
     const scored = [];
-    for (const group of rankEvidence(groups.values(), q, terms)) {
+    for (const group of rankEvidence(groups.values(), q, terms, words)) {
         scored.push({
             rel: group.primary.rel,
             line: group.primary.line,

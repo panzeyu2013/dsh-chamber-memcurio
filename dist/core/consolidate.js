@@ -1,3 +1,4 @@
+import { checkSupersessions, supersededFactsSchema } from "./supersession.js";
 import { planRevisions, projectEvidence, retiredLines } from "./memory-lifecycle.js";
 import { Phase2Review, reviewBatch } from "./phase2-review.js";
 import { candidateInputs, notesCurrent, publishedInputs, settleNotes, stageRevision, workspaceRevision } from "./consolidation-inputs.js";
@@ -1138,6 +1139,7 @@ const CONSOLIDATE_TOOLS = [
             type: "object",
             properties: {
                 report: { type: "string", description: "Short summary of what changed." },
+                superseded_facts: supersededFactsSchema,
                 skipped_rollouts: {
                     type: "array",
                     items: { type: "string" },
@@ -1219,6 +1221,7 @@ export class LlmLoopConsolidateProvider {
         const review = new Phase2Review(safeInput.workspace, safeInput.pendingRollouts ?? []);
         const delivered = new Map();
         let skippedRollouts = [];
+        let supersededFacts = [];
         let report = "";
         let completed = false;
         let consumedNoteFilenames = [];
@@ -1338,6 +1341,15 @@ export class LlmLoopConsolidateProvider {
                             messages.push(toolResultMessage(call, "rejected: " + issue, true));
                             continue;
                         }
+                        const links = checkSupersessions(parsed.args.superseded_facts, safeInput, edited ?? "", parsed.args.skipped_rollouts, review);
+                        if (typeof links === "string") {
+                            // A retry that omits the rejected link must not silently publish
+                            // its dependent handbook or summary rewrite.
+                            edits.length = 0;
+                            messages.push(toolResultMessage(call, "rejected: " + links + ". All writes discarded. Re-stage corrected edits.", true));
+                            continue;
+                        }
+                        supersededFacts = links;
                         report = typeof parsed.args.report === "string" ? parsed.args.report : "consolidation finished";
                         const skips = new Set(Array.isArray(parsed.args.skipped_rollouts) ? parsed.args.skipped_rollouts : []);
                         skippedRollouts = (safeInput.pendingRollouts ?? []).filter((name) => skips.has(name));
@@ -1387,6 +1399,7 @@ export class LlmLoopConsolidateProvider {
                 report: report || `agent loop exhausted after ${this.steps} steps`,
                 rejected,
                 consumedNoteFilenames,
+                ...(supersededFacts.length ? { supersededFacts } : {}),
                 ...(skippedRollouts.length ? { skippedRollouts } : {}),
                 completed,
             };
@@ -1579,7 +1592,7 @@ function buildConsolidationSystemPrompt(input, prunedResources = [], promptBudge
     }
     sections.push("", "=== PRIMARY INPUTS (read these with the tools) ===", `Memory workspace root: ${input.memoryRoot}`, `Workspace diff (READ THIS FIRST): ${PHASE2_DIFF_FILENAME} — page it with limit=200000`, "", "The diff file is the authoritative list of inputs that changed since the last", "successful consolidation. Files are not inlined here: use read_file (page with", "offset/limit) and list_files; read rollout_summaries/*.md or raw_memories.md for", "the entries the diff marks as added or modified.", "Reads are budgeted for one run. If the diff reports truncation, the omitted", "content is available through raw_memories.md / rollout_summaries/. Read the", "most relevant entries there instead of re-reading the whole diff.");
     if (input.pendingRollouts?.length) {
-        sections.push("=== PENDING ROLLOUTS ===", "Read each full rollout_summaries/<filename> or its entire raw_memories.md section before finish.", "Cite adopted evidence inside an edited MEMORY.md task group. For a reviewed no-op, put its filename in", "finish.skipped_rollouts. Unread inputs cannot be acknowledged. Use separate turns for reads and finish.", ...input.pendingRollouts);
+        sections.push("=== PENDING ROLLOUTS ===", "Read each full rollout_summaries/<filename> or its entire raw_memories.md section before finish.", "Cite adopted evidence inside an edited MEMORY.md task group. For a reviewed no-op, put its filename in", "finish.skipped_rollouts. Unread inputs cannot be acknowledged. Use separate turns for reads and finish.", ...input.pendingRollouts, "Resolve explicit durable reversals across sessions, including paraphrases. Only the same subject and scope qualify.", "Keep independent facts. Questions, temporary overrides, different projects and ambiguity do not establish replacement.", "Read the old MEMORY.md and both full recaps. Replace the unpinned old bullet in its group with the exact new", "recap assertion, cite the new source and report finish.superseded_facts. Quote any distinct old recap wording", "in previous_recap. For a distinct old raw paraphrase, read the old raw section and include previous_raw.");
     }
     const currentSummary = input.workspace["memory_summary.md"] ?? "";
     const { violation: currentViolation } = evaluateSummary(currentSummary, input.injectBudgetTokens ?? DEFAULT_MAX_INJECT_TOKENS);
@@ -2767,7 +2780,12 @@ export async function runConsolidation(root, provider, opts) {
         // is provider-visible only — nothing is written to disk and the editable
         // allowlist rejects writes to it.
         workspace[PHASE2_DIFF_FILENAME] = renderPhase2DiffFile(freshPlan.diff, PHASE2_DIFF_READABLE_BYTES);
+        const sourceTimes = pendingRollouts.length && published["MEMORY.md"]
+            ? Object.fromEntries(idx.stageList().filter((row) => row.status === "selected" || pendingRollouts.includes(row.artifactFilename))
+                .map((row) => [row.artifactFilename, row.sourceUpdatedAt]))
+            : {};
         const input = {
+            sourceTimes: { ...sourceTimes },
             workspace,
             diff: freshPlan.diff,
             pendingRollouts: [...pendingRollouts],
@@ -2811,7 +2829,7 @@ export async function runConsolidation(root, provider, opts) {
         const providerEdits = [...result.edits];
         const consumed = new Set(result.consumedNoteFilenames ?? []);
         const consumedNotes = freshPlan.notes.filter((n) => consumed.has(n.filename));
-        const invalidates = consumedNotes.some((note) => note.applied || note.kind !== "remember");
+        const invalidates = result.supersededFacts?.length || consumedNotes.some((note) => note.applied || note.kind !== "remember");
         if (invalidates) {
             const edited = [...providerEdits].reverse().find((edit) => edit.rel === "MEMORY.md");
             if (!edited || edited.content.trim() === (published["MEMORY.md"] ?? "").trim()) {
@@ -2955,7 +2973,13 @@ export async function runConsolidation(root, provider, opts) {
             afterWorkspace[edit.rel] = { present: true, content: edit.content };
             baselineWorkspace[edit.rel] = { present: true, content: edit.content };
         }
-        const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", afterWorkspace["MEMORY.md"]?.content ?? "");
+        const nextBook = afterWorkspace["MEMORY.md"]?.content ?? "";
+        const links = checkSupersessions(result.supersededFacts, {
+            workspace: { ...published, ...freshPlan.artifacts }, pendingRollouts, sourceTimes,
+        }, nextBook, result.skippedRollouts);
+        if (typeof links === "string")
+            throw new Error("invalid supersession: " + links);
+        const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", nextBook, links);
         revisions.project(afterWorkspace);
         revisions.project(baselineWorkspace);
         // Codex parity (phase2.rs:406-418): the artifact SET is what the next

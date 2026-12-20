@@ -99,6 +99,7 @@ const PINNED_PREFIX_ACTIONS = [
   "consolidate.capacity_repair",
   "consolidate.capacity_repaired",
   "consolidate.done",
+  "consolidate.supersede",
   "consolidate.oversized",
   "consolidate.fallback",
   "consolidate.rejected",

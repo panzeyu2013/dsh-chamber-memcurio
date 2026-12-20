@@ -74,7 +74,7 @@ function matchesCorrection(text, replaced) {
 }
 /** Inferences affect only ranking for this query. A historical lookup can
  * still retrieve the original report and no inference mutates the store. */
-export function rankEvidence(groups, query, terms) {
+export function rankEvidence(groups, query, terms, words) {
     const entries = [...groups];
     if (HISTORY.test(query))
         return entries;
@@ -140,15 +140,30 @@ export function rankEvidence(groups, query, terms) {
         }
     }
     // Compare distinct IDF mass, so a repeated word cannot crowd other facts
-    // out of a precise result. Do not use speculative or archived lines as
-    // a cutoff for live evidence.
+    // out of a precise result. Use only live statements for the IDF cutoff.
     let strongest = 0;
+    let lead;
     for (const entry of entries) {
+        if (!entry.pending && (!entry.archived || !currentOnly) && (!lead || entry.score > lead.score))
+            lead = entry;
         if (!entry.archived && !entry.pending && entry.matchedTerms >= 3 && !QUESTION.test(entry.text.trimEnd())) {
             strongest = Math.max(strongest, Math.min(entry.distinctScore, entry.score));
         }
     }
+    // When one line covers a detailed lookup in full, avoid filling the
+    // window with fragments matching less than half the distinct terms.
+    // Keep close alternatives, explicit references and pending corrections.
+    // Count independent words before CJK expansion. One long name alone
+    // can yield many overlapping bigrams.
+    const focused = lead?.matchedTerms === terms.length &&
+        (!lead.archived || lead.referenced || lead.distinctScore >= strongest / 2) &&
+        new Set(words.filter((word) => word.length >= 2).map((word) => word.toLowerCase())).size >= 5;
+    const tentative = lead && (lead.archived || QUESTION.test(lead.text.trimEnd()));
     return entries.filter((entry) => {
+        if (focused && !entry.pending && !entry.referenced && entry.matchedTerms * 2 < terms.length) {
+            return tentative && !entry.archived && !QUESTION.test(entry.text.trimEnd()) &&
+                (ANSWER.test(entry.text) || REVIEWED.test(entry.text) || PASS.test(entry.text));
+        }
         if (entry.archived)
             return !currentOnly && (entry.referenced || entry.distinctScore >= strongest / 2);
         return entry.pending || entry.referenced || entry.matchedTerms > 2 || entry.score >= strongest / 5;

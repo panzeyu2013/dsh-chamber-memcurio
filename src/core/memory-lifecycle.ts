@@ -1,3 +1,5 @@
+import { splitRawSections } from "./phase2-review.js";
+import { canonical, type SupersededFact } from "./supersession.js";
 import { createHash } from "node:crypto";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import type { AdHocNoteRow, Index } from "./db.js";
@@ -9,10 +11,6 @@ export const INVALIDATED_AT = "memory_invalidated_at";
 
 function fingerprint(content: string): string {
   return createHash("sha256").update(content.trim()).digest("hex");
-}
-
-function canonical(line: string): string {
-  return line.trim().replace(/^[-*]\s+/, "").replace(/^\[ad-hoc note\]\s*/i, "").trim();
 }
 
 /** A revision points to the authoritative file/row. The ledger contains
@@ -68,26 +66,32 @@ export function purgeRetiredLines(idx: Index, filename: string): void {
  * A matching statement from an independent rollout remains evidence. */
 export function projectEvidence(retired: Retired, rel: string, content: string): string {
   if (!retired.size) return content;
-  const raw = rel === "raw_memories.md";
-  let hidden = raw ? undefined : retired.get(rel.slice("rollout_summaries/".length));
-  if (!raw && !hidden) return content;
-  return content.split("\n").map((line) => {
-    if (raw && line.startsWith("## Rollout ")) hidden = undefined;
-    if (raw && line.startsWith("rollout_summary_file: ")) {
-      hidden = retired.get(line.slice("rollout_summary_file: ".length).trim());
-      return line;
-    }
-    return hidden?.has(fingerprint(canonical(line))) ? "[retired]" : line;
-  }).join("\n");
+  function mask(name: string, text: string): string {
+    const hidden = retired.get(name);
+    return hidden ? text.split("\n").map((line) => hidden.has(fingerprint(canonical(line))) ? "[retired]" : line).join("\n") : text;
+  }
+  if (rel !== "raw_memories.md") return mask(rel.slice("rollout_summaries/".length), content);
+  return splitRawSections(content).map(({ name, text }) => name ? mask(name, text) : text).join("");
 }
 
 /** Scope an explicit correction to the previous handbook's removed bullets.
  * Never infer a semantic link from a similar word, title or embedding. */
-export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string) {
+export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previous: string, next: string, links: readonly SupersededFact[] = []) {
   const retired = retiredLines(idx);
   const invalidating = notes.filter((n) => n.applied || n.kind !== "remember");
   const changed = new Set<string>();
   const removed = new Set<string>();
+  function retire(name: string, fact: string): void {
+    const set = retired.get(name) ?? new Set<string>();
+    set.add(fingerprint(canonical(fact)));
+    retired.set(name, set);
+    changed.add(name);
+  }
+  for (const link of links) {
+    retire(link.previous_file, link.previous_fact);
+    if (link.previous_recap) retire(link.previous_file, link.previous_recap);
+    if (link.previous_raw) retire(link.previous_file, link.previous_raw);
+  }
   if (invalidating.length) {
     const kept = new Set(next.split("\n").map(canonical));
     for (const group of parseMemoryGroups(previous).groups) {
@@ -96,12 +100,7 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
         const fact = canonical(line);
         if (!fact || kept.has(fact)) continue;
         removed.add(fact);
-        for (const name of group.citations) {
-          const set = retired.get(name) ?? new Set<string>();
-          set.add(fingerprint(fact));
-          retired.set(name, set);
-          changed.add(name);
-        }
+        for (const name of group.citations) retire(name, fact);
       }
     }
   }
@@ -117,9 +116,14 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
   function commit(): void {
     const now = new Date().toISOString();
     const superseded: string[] = [];
-    if (invalidating.length) {
+    if (invalidating.length || links.length) {
       idx.metaSet(INVALIDATED_AT, now);
       for (const name of changed) idx.metaSet(retiredPrefix + name, JSON.stringify([...retired.get(name) ?? []]));
+      for (const link of links) {
+        idx.audit("consolidate.supersede", link.previous_file, link.current_file + " " + fingerprint(canonical(link.previous_fact)));
+      }
+    }
+    if (invalidating.length) {
       for (const prior of idx.noteList()) {
         if (prior.kind !== "remember" || !prior.applied || !removed.has(canonical(prior.content.replaceAll("\n", " ")))) continue;
         const version = noteRevision(idx, prior.id);

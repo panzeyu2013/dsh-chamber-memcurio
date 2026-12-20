@@ -668,7 +668,7 @@ describe("--backend A/B switch", () => {
     expect(retrieval.metrics.staleCurrentRecallAt5).toBe(1);
     expect(retrieval.metrics.staleCleanRate).toBe(1);
     expect(retrieval.metrics.staleTop1Count).toBe(0);
-    expect(retrieval.metrics.retrievalWithKnownStaleAt5).toBeLessThanOrEqual(9);
+    expect(retrieval.metrics.retrievalWithKnownStaleAt5).toBe(0);
     // All other quality metrics must still match the lexical reference.
     const baseline = asRecord(JSON.parse(readFileSync(join(qualityDirV2, "fixtures", "baseline", "retrieval-v2.json"), "utf8")) as unknown, "v2 baseline");
     const baselineMetrics = asRecord(baseline.metrics, "v2 baseline.metrics");

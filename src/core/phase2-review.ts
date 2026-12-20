@@ -17,6 +17,31 @@ export function reviewBatch(rows: Stage1OutputRow[], bytes: number): Stage1Outpu
 
 export interface PageReceipt { rel: string; start: number; end: number }
 
+/** Match the complete renderer header, so a pasted filename in a body
+ * cannot redirect a read receipt or change which facts get masked. */
+export function splitRawSections(raw: string) {
+  return raw.split(/(?=^## Rollout \x60[^\n]+\x60\nupdated_at: [^\n]+\nrollout_summary_file: )/m).map((text) => ({
+    text,
+    name: /^## Rollout [^\n]+\nupdated_at: [^\n]+\nrollout_summary_file: ([^\n]+)\n\n[\s\S]+/.exec(text)?.[1],
+  }));
+}
+
+export function rawSections(raw: string) {
+  const ranges = new Map<string, PageReceipt & { text: string }>();
+  const seen = new Set<string>();
+  let offset = 0;
+  for (const { name, text } of splitRawSections(raw)) {
+    const end = offset + Buffer.byteLength(text);
+    if (name) {
+      if (seen.has(name)) ranges.delete(name);
+      else ranges.set(name, { rel: "raw_memories.md", start: offset, end, text });
+      seen.add(name);
+    }
+    offset = end;
+  }
+  return ranges;
+}
+
 /** Only full pages delivered in earlier model turns count. Never credit
  * truncated tool responses, a past-EOF offset, or a concurrent finish. */
 export class Phase2Review {
@@ -27,15 +52,7 @@ export class Phase2Review {
   constructor(workspace: Record<string, string>, pending: readonly string[]) {
     this.previousGroups = new Set(parseMemoryGroups(workspace["MEMORY.md"] ?? "").groups.map((g) => g.text.trim()));
     const raw = workspace["raw_memories.md"] ?? "";
-    const parts = raw.split(/(?=^## Rollout \x60[^\n]+\x60\nupdated_at: [^\n]+\nrollout_summary_file: )/m);
-    const ranges = new Map<string, PageReceipt>();
-    let offset = 0;
-    for (const part of parts) {
-      const end = offset + Buffer.byteLength(part);
-      const name = /^## Rollout [^\n]+\nupdated_at: [^\n]+\nrollout_summary_file: ([^\n]+)\n\n[\s\S]+/.exec(part)?.[1];
-      if (name) ranges.set(name, { rel: "raw_memories.md", start: offset, end });
-      offset = end;
-    }
+    const ranges = rawSections(raw);
     for (const name of pending) {
       const rel = "rollout_summaries/" + name;
       const end = Buffer.byteLength(workspace[rel] ?? "");

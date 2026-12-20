@@ -454,7 +454,7 @@ executeRestore 的写路径全部在 `withWorkspaceWriteLease` 内（与 Phase 2
 restore **不**推进 `.baseline`、不写 generation marker：恢复后的字节等价一次手工编辑，下一次整合按 diff 重新折入。
 history 目录与条目必须是真实文件（目录/条目符号链接、越出 store 的 realpath 一律 `unsafe-history`；读取用 `O_NOFOLLOW` + 1 MiB 上限）。
 
-历史环只覆盖 `MEMORY.md` 和 `memory_summary.md`。运维回退先检查源时间戳是否晚于 `meta.memory_invalidated_at`。硬删除、已落实的 forget/update 和已应用笔记修订在提交事务中更新此值。两个文档在截止时间及以前的版本都返回 `provenance-blocked`。手册仍需验证引用。旧库中未记录截止时间的历史版本沿用原校验。历史与剪枝目录中的保留副本仍可供运维核查。
+历史环只覆盖 `MEMORY.md` 和 `memory_summary.md`。运维回退先检查源时间戳是否晚于 `meta.memory_invalidated_at`。硬删除、已落实的 forget/update、跨会话事实替代和已应用笔记修订在提交事务中更新此值。两个文档在截止时间及以前的版本都返回 `provenance-blocked`。手册仍需验证引用。旧库中未记录截止时间的历史版本沿用原校验。历史与剪枝目录中的保留副本仍可供运维核查。
 
 ### src/core/security-ledger.ts（G4，哈希链安全账本）
 
@@ -790,6 +790,7 @@ export function syncArtifacts(root: string, plan: ConsolidatePlan, scope: Genera
 export interface ConsolidateInput {
   workspace: Record<string, string>;   // 已发布内容 + 候选证据 + 本轮有效笔记 + 虚拟 diff
   pendingRollouts?: string[];
+  sourceTimes?: Record<string, string>; // 已选来源和本轮待审来源的更新时间，供替代校验
   previousNotes?: Record<string, string>;  // 仅供规则写入器匹配旧正文
   previousRaw?: string;
   diff: WorkspaceDiff[];
@@ -806,6 +807,7 @@ export interface ConsolidateResult {
   rejected: Array<{ rel: string; reason: string }>;
   consumedNoteFilenames?: string[];
   skippedRollouts?: string[];
+  supersededFacts?: SupersededFact[];
   completed?: boolean;                  // false = provider failure/loop exhaustion; no edits may commit
 }
 export interface ConsolidateProvider {
@@ -830,7 +832,7 @@ export class RuleConsolidateProvider implements ConsolidateProvider {}
   //    deferredNoteFilenames；runner 审计 consolidate.capacity_soft 并写 meta consolidation_deferred_notes，status/API 可见。
 export class LlmLoopConsolidateProvider implements ConsolidateProvider {}
   // name = "llm-loop"；constructor(steps?, channel?, runBudgetMs?, promptBudgetBytes?)：每步 channel.agent（**宿主原生 tool calling**：provider tools 字段 + tool-call/tool-result 消息）跑工具循环；无 agent（结构性无 tool calling）→ engine 预判并直接使用 Rule（审计 consolidate.fallback）；其余失败 → completed=false 零提交、退避重试
-  // 工具循环：channel.agent(system, transcript, tools, signal) → 真实 tool calls（read/list 即时执行，write 暂存 edits 待提交校验后应用，call id 关联结果消息）；工具 schema：read_file{rel,offset?,limit?} / write_file{rel,content} / list_files{} / finish{report,applied_notes?,skipped_rollouts?}；文本里写 JSON 的模拟协议已移除；
+  // 工具循环：channel.agent(system, transcript, tools, signal) → 真实 tool calls（read/list 即时执行，write 暂存 edits 待提交校验后应用，call id 关联结果消息）；工具 schema：read_file{rel,offset?,limit?} / write_file{rel,content} / list_files{} / finish{report,applied_notes?,skipped_rollouts?,superseded_facts?}；文本里写 JSON 的模拟协议已移除；
   // 输入外置（codex 同构）：workspace diff 渲染为虚拟文件 phase2_workspace_diff.md——artifact（raw_memories.md、
   // rollout_summaries/*）正文只给状态索引行，正文由 read_file 从候选工作区读；可编辑文档（MEMORY.md/memory_summary.md/skills）
   // 仍内联正文；上限 PHASE2_DIFF_READABLE_BYTES = min(4 MiB, READ_FILE_TOTAL_BYTES_PER_RUN - READ_FILE_RESERVED_BYTES)
@@ -944,6 +946,15 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
   //   空 diff + deferred notes：返回 "no changes: N remember note(s) deferred at the ad hoc capacity ceiling"（不准备 generation）。
 ```
 
+### 跨会话事实替代
+
+有明确、持续生效的更正时，Phase 2 模型在同一任务组中替换旧条目，引用新来源，并通过 `finish.superseded_facts` 提交至多 16 条关联。规则写入器不推断语义冲突。普通查询不调用模型。
+
+- 每条关联需要 `previous_file`、`previous_fact`、`current_file`、`current_fact`。文件名不含目录。旧句必须是已移除的手册条目，新句必须同时出现在待审摘要和改写后的手册中。旧摘要或原始材料另有表述时，分别用 `previous_recap`、`previous_raw` 指明整行原文。比对会忽略列表前缀和行首尾空白。
+- 工具循环核对前几轮完整读过的手册和两份摘要。另引原始行时还要读过对应原始段。提交前按实际改写和未脱敏的候选文件复核。旧来源只能被单个有效且未固定的任务组引用。新来源必须在本批待审、未跳过，且更新时间严格更晚。任务组标题、scope、applies_to 必须一致。
+- 拒绝疑问、临时安排、未决提议等明显信号。替代校验失败时清空暂存写入，模型可重试。工具循环耗尽时不发布。模型仍负责语义判断，无法保证识别所有改写、否定或对象歧义。未申报的替代关系不会自动生成，早已整合的存量数据也不会自动重写。
+- 发布事务只在指定旧来源下记录原句指纹，`consolidate.supersede` 审计关联来源。再投影时将匹配的原文行、摘要行替换为 `[retired]`。独立来源和原始阶段行保留。重新生成最小导览以清除缺少来源标记的旧画像文字，手册保留有效事实。历史恢复使用同一个失效时间校验。
+
 ### src/core/search.ts（新，读路径检索）
 
 两种后端共用下列检索规则。规则只影响本次查询和读取，不写入失效记录，也不改变保留策略。
@@ -951,6 +962,7 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
 - 手册中以 `(audit only)` 或 `（仅供审计）` 结尾的 Markdown 标题及其子章节退出搜索，直到同级或更高级标题。围栏代码块中的示例标题无效。直接读取原行仍会显示 `[historical]`。只有审计章节引用的会话摘要和派生摘要中没有现行副本的相同条目也退出检索。
 - `stale: true` 的未固定块继续隐藏。固定的过期块保留历史标识。询问当前、最新或修复状态时排除这些历史命中，明确询问历史时保留。多个块共享的会话摘要有现行引用时仍然可见。
 - 查询中的完整编号和文件行号范围额外加分。同主题的回答优先于提问，同名实现通过测试的证据优先于未经核实的接口缺失记录，带来源定位的版本更正优先于同字段旧值。版本更正要求明确列出旧值和实际赋值，允许降级。这些线索无法验证任意语义冲突。
+- 对至少有五个不同有效词的精确查询，如果得分最高的非待审候选覆盖所有检索词，过滤覆盖不足一半的次要命中。五词门槛在展开中日韩相邻双字词之前计算，覆盖率按展开后的去重检索词计算。精确引用、待整合笔记和历史查询例外。首条是历史内容或问句时，保留带确认、验证或测试通过信号的现行陈述。
 - 过滤弱相关结果时，以至少匹配三个不同检索词的现行陈述为参照。每个词只计一次权重，避免重复用词抬高门槛。匹配一到两个词且得分低于参照最高分五分之一的普通行退出结果。固定的过期行需达到参照分的一半。待整合笔记和精确定位命中不受弱相关过滤影响。用更短的查询或明确的历史查询可以查阅替代证据。只有最终返回的命中计入使用量。
 
 ```ts

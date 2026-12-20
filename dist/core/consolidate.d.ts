@@ -1,3 +1,4 @@
+import { type SupersededFact } from "./supersession.js";
 import { Index } from "./db.js";
 import type { AdHocNoteRow } from "./db.js";
 import type { GenerationFileSnapshot, GenerationRecoveryOptions, GenerationScope } from "./generation.js";
@@ -194,6 +195,8 @@ export declare function syncArtifacts(root: string, plan: ConsolidatePlan, scope
  *  "immediate rollback" into a no-op (review R1R-3). */
 export declare function ownerDeadRecoveryOptions(recovery: GenerationRecoveryOptions, owner: string): GenerationRecoveryOptions;
 export interface ConsolidateInput {
+    /** Authoritative update times for prior selections and this review batch. */
+    sourceTimes?: Record<string, string>;
     /** Artifact filenames requiring review in this transaction. */
     pendingRollouts?: string[];
     /** Exact ad-hoc bullet to replace when the deterministic writer owns it. */
@@ -237,6 +240,7 @@ export interface ConsolidateResult {
      * pending so a provider cannot acknowledge work it ignored. */
     consumedNoteFilenames?: string[];
     skippedRollouts?: string[];
+    supersededFacts?: SupersededFact[];
     /** Remember notes the deterministic writer could not fit under the ad hoc
      *  capacity ceiling. They stay pending and the engine surfaces the deferral
      *  instead of blocking the whole store (A12/A13 fail-soft, review R1T-4). */

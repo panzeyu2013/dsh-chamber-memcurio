@@ -120,6 +120,34 @@ for (const backend of ["lexical", "fts5"] as const) {
       expect(await search("mango")).toContain(broad);
     });
 
+    test("focused lookups keep half matches, literal references, pending notes and historical recall", async () => {
+      const query = "orchard apples harvest early summer north";
+      const half = "- orchard apples harvest elsewhere";
+      const weak = "- orchard apples in another project";
+      const pending = "apples ripen late";
+      const reference = "- FIX-23 details";
+      writeWorkspaceText(root, "MEMORY.md", ["- " + query, half, weak].join("\n"));
+      await addAdHocNote(root, pending, "remember");
+      const hits = await search(query);
+      expect(hits).toContain(half);
+      expect(hits).not.toContain(weak);
+      expect(hits).toContain(pending);
+      expect(await search("historical " + query)).toContain(weak);
+      expect(await search("orchard apples")).toContain(weak);
+      expect(await search(query + " missing")).toContain(weak);
+      writeWorkspaceText(root, "MEMORY.md", ["- " + query + " FIX-23", reference].join("\n"));
+      expect(await search(query + " FIX-23")).toContain(reference);
+    });
+
+    test("one CJK name or a tentative leading question cannot suppress a verified alternative", async () => {
+      const alternate = "- 春季苹果";
+      writeWorkspaceText(root, "MEMORY.md", "- 春季苹果采收作业手册\n" + alternate);
+      expect(await search("春季苹果采收作业手册")).toContain(alternate);
+      const verified = "- Riverstone confirmed";
+      writeWorkspaceText(root, "MEMORY.md", "- nightly export progress Riverstone module?\n" + verified);
+      expect(await search("nightly export progress Riverstone module")).toContain(verified);
+    });
+
     test("term repetition cannot suppress a useful alternative or promote a weak historical match", async () => {
       const alternative = "- red mango";
       const archived = "- " + "red ".repeat(60) + "discontinued";

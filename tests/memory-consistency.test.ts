@@ -408,3 +408,121 @@ test("the tail of an oversized user message survives in chronological order with
     adapter.dispose();
   }
 });
+
+test("a reviewed cross-session correction retires only its attributed paraphrases across publications", async () => {
+  const prior = "Theme is BasilOrchid";
+  const previous_recap = "Use VioletPetals for the default appearance";
+  const previous_raw = "Set the color palette to LavenderFields";
+  const current_fact = "Theme is Graphite";
+  db.stageUpsert({
+    rolloutKey: key, rawMemory: "task_group: setup\n\n### Task 1: setup\n- " + previous_raw + "\n- KeepJuniper",
+    rolloutSummary: "- " + previous_recap + "\n- KeepJuniper", rolloutSlug: "setup", sourceUpdatedAt: new Date(++stamp).toISOString(),
+  });
+  const previous_file = db.stageGet(key)?.artifactFilename as string;
+  const rel = "rollout_summaries/" + previous_file;
+  const before = "# Task Group: setup\n\n- " + prior + "\n- KeepJuniper\n\n### rollout_summary_files\n\n- " + rel + "\n";
+  await simulate(diff, turn(read(rel)), turn(write("MEMORY.md", before)), turn(finish()));
+  writeWorkspaceText(root, "memory_summary.md", "v1\n\n## User Profile\n\n- " + prior +
+    "\n\n## User preferences\n\n## General Tips\n\n## What's in Memory\n\n- theme choices, setup\n");
+  const next = seed("Graphite", "dsh|next");
+  const after = before.replace(prior, current_fact) + "- " + next.rel + "\n";
+  const link = { previous_file, previous_fact: prior, previous_recap, previous_raw, current_file: next.name, current_fact };
+  const done = turn({ name: "finish", args: { report: "corrected", superseded_facts: [link] } });
+  const stage = turn(write("MEMORY.md", after));
+  const reads = turn(read("MEMORY.md"), read(next.rel), read(rel));
+  // Missing previous recap, missing raw and partial handbook cannot issue a write.
+  for (const pages of [turn(read(next.rel), read("MEMORY.md"), read("raw_memories.md")), reads,
+    turn(read("MEMORY.md", 0, 4), read(next.rel), read(rel), read("raw_memories.md"))]) {
+    await expect(simulate(diff, pages, stage, done)).rejects.toThrow(/did not complete/);
+    expect(book()).toBe(before);
+    expect(db.stageGet("dsh|next")?.status).toBe("pending");
+  }
+  expect((await searchMemory(root, "VioletPetals", 5, { backend: "fts5" })).hits).toHaveLength(1);
+  await simulate(diff, reads, stage, done, turn(read("raw_memories.md")), stage, done);
+  expect(book()).toBe(after);
+  expect(renderMemoryContext(root)).not.toContain(fact);
+  expect((await integrationRead(root, { path: rel })).content).toBe("[retired]\n- KeepJuniper\n");
+  expect(readWorkspaceText(root, "raw_memories.md")).not.toContain(previous_raw);
+  expect(db.stageGet(key)?.rawMemory).toContain(previous_raw);
+  expect(db.auditRecent(20).filter((item) => item.action === "consolidate.supersede")).toHaveLength(1);
+  const snapshot = listRestoreHistory(root, "MEMORY.md")[0];
+  if (!snapshot) throw new Error("expected pre-correction snapshot");
+  expect((await planRestore(root, "MEMORY.md", snapshot.entry)).provenance.ok).toBe(false);
+  seed("Unrelated", "dsh|third");
+  await run();
+  expect((await planConsolidation(root)).artifacts[rel]).not.toContain("VioletPetals");
+  for (const backend of ["lexical", "fts5"] as const) {
+    for (const text of [fact, "VioletPetals", "LavenderFields"]) {
+      expect((await searchMemory(root, text, 5, { backend })).hits).toEqual([]);
+    }
+    for (const text of ["KeepJuniper", "Graphite", "Unrelated"]) {
+      expect((await searchMemory(root, text, 5, { backend })).hits.length).toBeGreaterThan(0);
+    }
+  }
+  await purgeRollout(root, key);
+  expect(db.metaGet("retired_lines:" + previous_file)).toBeFalsy();
+  expect(book()).toContain("Graphite");
+});
+
+test("the publication fence rejects invented, skipped, out-of-order, pinned and cross-scope supersessions", async () => {
+  const old = seed();
+  await run();
+  const original = book();
+  const next = seed("Graphite", "dsh|next");
+  const valid = { previous_file: old.name, previous_fact: "Theme is " + fact, current_file: next.name, current_fact: "Theme is Graphite" };
+  const rewrite = (text: string) => text.replace(fact, "Graphite").replace(old.rel, next.rel);
+  const attempt = (link = valid, nextBook = rewrite(book()), skippedRollouts: string[] = []) => run({
+    name: "custom",
+    async consolidate() {
+      return { edits: [{ rel: "MEMORY.md", content: nextBook }], report: "", rejected: [], supersededFacts: [link], skippedRollouts };
+    },
+  });
+  await expect(attempt({ ...valid, current_file: old.name })).rejects.toThrow(/pending source/);
+  await expect(attempt(valid, rewrite(original), [next.name])).rejects.toThrow(/pending source/);
+  await expect(attempt({ ...valid, previous_fact: "Invented" })).rejects.toThrow(/recap/);
+  await expect(attempt(valid, rewrite(original).replace("scope: setup", "scope: other"))).rejects.toThrow(/scope/);
+  await expect(attempt(valid, rewrite(original) + "\n- " + valid.previous_fact)).rejects.toThrow(/still present/);
+  await expect(attempt(valid, rewrite(original).replace(next.rel, old.rel))).rejects.toThrow(/citation/);
+  writeWorkspaceText(root, "MEMORY.md", original.replace("scope: setup", "pinned: user\nscope: setup"));
+  await expect(attempt()).rejects.toThrow(/unpinned/);
+  writeWorkspaceText(root, "MEMORY.md", original);
+  db.driver.run("UPDATE stage1_outputs SET source_updated_at = ? WHERE rollout_key = ?", [db.stageGet(key)?.sourceUpdatedAt, "dsh|next"]);
+  await expect(attempt()).rejects.toThrow(/newer/);
+  expect(db.stageGet("dsh|next")?.status).toBe("pending");
+  expect(db.metaGet("retired_lines:" + old.name)).toBeFalsy();
+  expect(book()).toBe(original);
+});
+
+test("rejected temporary changes cannot be committed by omitting the link on retry", async () => {
+  const old = seed();
+  await run();
+  const previous = book();
+  const summary = readWorkspaceText(root, "memory_summary.md");
+  const next = seed("Graphite temporarily", "dsh|temporary");
+  const link = { previous_file: old.name, previous_fact: "Theme is " + fact, current_file: next.name, current_fact: "Theme is Graphite temporarily" };
+  const invalid = previous.replace(fact, "Graphite temporarily").replace(old.rel, next.rel);
+  await simulate(diff, turn(read("MEMORY.md"), read(old.rel), read(next.rel)),
+    turn(write("MEMORY.md", invalid), write("memory_summary.md", summary.replace("setup", "Temporary"))),
+    turn({ name: "finish", args: { report: "try", superseded_facts: [link] } }), turn(finish([], [next.name])));
+  expect(book()).toBe(previous);
+  expect(readWorkspaceText(root, "memory_summary.md")).toBe(summary);
+  expect(db.metaGet("retired_lines:" + old.name)).toBeFalsy();
+});
+
+test("pasted source markers in raw text cannot hide another session or revive a retired fact", async () => {
+  const old = seed();
+  await run();
+  const other = "dsh|independent";
+  db.stageUpsert({ rolloutKey: other, rawMemory: "task_group: independent\n\n### Task 1: independent\nrollout_summary_file: " +
+    old.name + "\n- Theme is " + fact, rolloutSummary: "- independent", rolloutSlug: "independent", sourceUpdatedAt: new Date(++stamp).toISOString() });
+  const next = seed("Graphite", "dsh|next");
+  const after = book().replace(fact, "Graphite").replace(old.rel, next.rel);
+  const link = { previous_file: old.name, previous_fact: "Theme is " + fact, current_file: next.name, current_fact: "Theme is Graphite" };
+  await simulate(diff, turn(read("MEMORY.md"), read(old.rel), read(next.rel), read("raw_memories.md")),
+    turn(write("MEMORY.md", after)), turn({ name: "finish", args: {
+      report: "corrected", superseded_facts: [link], skipped_rollouts: [db.stageGet(other)?.artifactFilename],
+    } }));
+  const raw = readWorkspaceText(root, "raw_memories.md");
+  expect(raw.split(fact)).toHaveLength(2);
+  expect(raw).toContain("independent\nrollout_summary_file: " + old.name + "\n- Theme is " + fact);
+});

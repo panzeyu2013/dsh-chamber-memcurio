@@ -11,5 +11,5 @@ interface Evidence {
 }
 /** Inferences affect only ranking for this query. A historical lookup can
  * still retrieve the original report and no inference mutates the store. */
-export declare function rankEvidence<T extends Evidence>(groups: Iterable<T>, query: string, terms: readonly string[]): T[];
+export declare function rankEvidence<T extends Evidence>(groups: Iterable<T>, query: string, terms: readonly string[], words: readonly string[]): T[];
 export {};
