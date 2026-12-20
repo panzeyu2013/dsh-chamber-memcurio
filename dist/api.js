@@ -230,7 +230,7 @@ export async function integrationSearch(root, query, topK = 10, options = {}) {
     if (options.isPaused?.())
         throw new Error("memcurio: memory is disabled for this workspace");
     return withReadIndex(root, async (index) => {
-        const result = await searchMemory(root, query, topK, options);
+        const result = await searchMemory(root, query, topK, { ...options, index });
         if (options.isPaused?.())
             throw new Error("memcurio: memory is disabled for this workspace");
         const safeQuery = redactSecrets(query).text;

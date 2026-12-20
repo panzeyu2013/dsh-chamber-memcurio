@@ -66,7 +66,7 @@ function countTermOccurrences(text, terms) {
 /** The original two-pass lexical scan, moved verbatim behind the backend
  *  interface. Byte/line/wall-clock budgets are per call; a truncated scan
  *  surfaces `truncated` instead of a silently partial answer. */
-async function collectLexical(root, query, budgets) {
+async function collectLexical(root, query, budgets, index) {
     const candidates = [];
     const documentFrequency = new Map();
     const skipped = [];
@@ -114,7 +114,7 @@ async function collectLexical(root, query, budgets) {
     // be findable before the next consolidation folds it into MEMORY.md (the
     // workspace scan cannot see it — notes live outside searchableRels). They
     // share the same per-call budgets, so a poisoned store cannot bypass them.
-    for (const note of await visibleNotes(root)) {
+    for (const note of await visibleNotes(root, undefined, index)) {
         const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
         const noteBytes = utf8ByteLength(note.content);
         if (scannedBytes + noteBytes > budgets.maxScanBytes) {
@@ -202,8 +202,8 @@ class SearchIndexCoverageError extends Error {
  *  and inflated df by every line sharing just one bigram — R4F-P1). The sampled
  *  corpus line count still comes from the index meta, for the same IDF
  *  denominator the lexical scan uses. */
-async function collectFts5(root, query, budgets) {
-    const index = await Index.create(indexDb(root));
+async function collectFts5(root, query, budgets, provided) {
+    const index = provided ?? await Index.create(indexDb(root));
     try {
         const { meta } = await ensureSearchIndex(root, { index });
         const candidates = [];
@@ -286,7 +286,7 @@ async function collectFts5(root, query, budgets) {
         let noteLines = 0;
         let notesCapped = false;
         const notesStartedAt = Date.now();
-        for (const note of await visibleNotes(root)) {
+        for (const note of await visibleNotes(root, undefined, index)) {
             const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
             const bytes = utf8ByteLength(note.content);
             if (noteBytes + bytes > budgets.maxScanBytes) {
@@ -329,7 +329,8 @@ async function collectFts5(root, query, budgets) {
         return { candidates, documentFrequency, lineCount, blocked, skipped, truncated };
     }
     finally {
-        index.close();
+        if (!provided)
+            index.close();
     }
 }
 export const LEXICAL_SEARCH_BACKEND = { kind: "lexical", collect: collectLexical };
@@ -340,17 +341,19 @@ export function searchBackendFor(kind) {
 /** Collect candidates from the requested backend. The `fts5` attempt is the
  *  only fallible step: on any throw the lexical backend answers and the caller
  *  receives the fallback reason so it can audit `search.backend_fallback`. */
-export async function collectCandidates(root, query, budgets, requested = DEFAULT_SEARCH_BACKEND) {
+export async function collectCandidates(root, query, budgets, requested = DEFAULT_SEARCH_BACKEND, index) {
+    if (index && index.path !== indexDb(root))
+        throw new Error("Search index belongs to another store");
     const backend = searchBackendFor(normalizeSearchBackend(requested));
     if (backend.kind !== "fts5") {
-        return { ...(await backend.collect(root, query, budgets)), backend: backend.kind };
+        return { ...(await backend.collect(root, query, budgets, index)), backend: backend.kind };
     }
     try {
-        return { ...(await backend.collect(root, query, budgets)), backend: backend.kind };
+        return { ...(await backend.collect(root, query, budgets, index)), backend: backend.kind };
     }
     catch (error) {
         const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-        const collection = await LEXICAL_SEARCH_BACKEND.collect(root, query, budgets);
+        const collection = await LEXICAL_SEARCH_BACKEND.collect(root, query, budgets, index);
         return { ...collection, backend: "lexical", fallback: { backend: "lexical", reason } };
     }
 }

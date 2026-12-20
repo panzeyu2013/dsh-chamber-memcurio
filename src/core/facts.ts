@@ -1,6 +1,7 @@
+import { exclusionsReady, rebuildExclusions } from "./fact-masks.js";
 import { readWorkspaceText } from "./workspace.js";
 import { existsSync } from "node:fs";
-import { anchors, fingerprint, taskSections } from "./fact-identity.js";
+import { anchors, correctionTarget, fingerprint, signalsRevision, taskSections } from "./fact-identity.js";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import type { Index, Stage1OutputRow, AdHocNoteRow } from "./db.js";
 import type { EvidenceSnapshot } from "./extract.js";
@@ -64,10 +65,20 @@ function insert(db: DbDriver, source: string, revision: string, scope: string, v
       scope_key,subject_key,property,status,replaces,effective_at,ended_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)
     ON CONFLICT(version_id) DO UPDATE SET status=excluded.status,ended_at=NULL,
-      fact_id=CASE WHEN excluded.replaces IS NULL THEN memory_facts.fact_id ELSE excluded.fact_id END,
+      fact_id=CASE WHEN excluded.replaces IS NULL AND excluded.status<>'pending'
+        THEN memory_facts.fact_id ELSE excluded.fact_id END,
       replaces=excluded.replaces, source_line=excluded.source_line`,
     [version,id,source,revision,line,digest,key.scope,key.subject,key.property,status,
       prior?.version_id === version ? null : prior?.version_id ?? null,revision]);
+  // A checkpoint may carry an unchanged rule without repeating its user
+  // message. Keep the original pointer, never attribute a changed rule to it.
+  if (status === "active" && prior?.source === source && prior.version_id !== version && prior.line_digest === digest) {
+    db.run(`INSERT OR IGNORE INTO fact_evidence(version_id,evidence_hash,item,line,role)
+      SELECT ?,e.evidence_hash,e.item,e.line,e.role FROM fact_evidence e
+      JOIN memory_facts f ON f.version_id=e.version_id
+      WHERE f.version_id=? AND f.status='expired' AND f.scope_key=? AND e.role='user'`,
+      [version,prior.version_id,key.scope]);
+  }
 }
 
 function sourceScope(row: Pick<Source,"rawMemory">) {
@@ -107,19 +118,38 @@ export function carryPreferences(idx: Index, key: string, row: Omit<Source,"arti
   return {rolloutSummary:"## User preferences\n\n"+body,rawMemory:row.rawMemory.trimEnd().slice(0,-before.length)+body};
 }
 
+// Narrow by indexed anchors, then verify the original text against its
+// digest. The same scope comparison also guards preview and publication.
+// Never pick an arbitrary match when the candidate set exceeds review size.
+function previousPreference(db: DbDriver, row: Source, scope: string, value: string) {
+  if (!row.rolloutSummary.startsWith("## User preferences\n") || !signalsRevision(value)) return;
+  const key = identity(value,scope);
+  if (!key.subject || !key.property) return;
+  const candidates = db.all<Ref & {recap: string | null}>(`SELECT a.version_id,a.fact_id,a.source,a.line_digest,
+    CASE WHEN length(CAST(s.rollout_summary AS BLOB))<=16384 THEN s.rollout_summary END AS recap
+    FROM memory_facts a LEFT JOIN stage1_outputs s ON s.artifact_filename=a.source
+    WHERE a.status='active' AND a.scope_key=? AND a.subject_key=? AND a.property=?
+      AND a.line_digest<>? AND a.effective_at<? LIMIT 25`,
+    [key.scope,key.subject,key.property,fingerprint(value),row.sourceUpdatedAt]);
+  if (candidates.length > 24) return;
+  let match: Ref | undefined;
+  for (const candidate of candidates) {
+    const prior = assertions(candidate.recap ?? "").find(f => fingerprint(f.value) === candidate.line_digest);
+    if (!prior) return;
+    if (!correctionTarget(prior.value,value)) continue;
+    if (match) return;
+    match = candidate;
+  }
+  return match;
+}
+
 export function stageFacts(db: DbDriver, row: Source, rebind = false) {
   const source = row.artifactFilename;
   if (!rebind) db.run("DELETE FROM memory_facts WHERE source=? AND status IN ('pending','disputed')", [source]);
   const scope = sourceScope(row);
   for (const {value,line} of assertions(row.rolloutSummary)) {
     if (db.get("SELECT 1 AS found FROM memory_facts WHERE source=? AND status='active' AND line_digest=?", [source,fingerprint(value)])) continue;
-    const key = identity(value,scope);
-    const match = row.rolloutSummary.startsWith("## User preferences\n") && key.subject && key.property &&
-      /作废|取代|今后|以后|改用|改成|改为|废止|切回|不再|替换|\b(?:instead|replace|now|no longer|from now on)\b/i.test(value)
-      ? db.all<Ref>(`SELECT version_id,fact_id,source,line_digest FROM memory_facts
-        WHERE status='active' AND scope_key=? AND subject_key=? AND property=? AND line_digest<>? AND effective_at<? LIMIT 2`,
-        [key.scope,key.subject,key.property,fingerprint(value),row.sourceUpdatedAt]) : [];
-    const prior = match.length === 1 ? match[0] : undefined;
+    const prior = previousPreference(db,row,scope,value);
     insert(db,source,row.sourceUpdatedAt,scope,value,line,prior ? "disputed" : "pending",prior);
   }
 }
@@ -209,9 +239,24 @@ function bookFacts(book: string) {
  * same revision. A legacy paraphrase is not evidence of a rejection. */
 export function backfillFacts(idx: Index, root: string) {
   const marker = "fact_ledger_version";
-  if (idx.metaGet(marker)) return;
+  const ready = (version?: string) => version && version !== "1" && (version !== "2" || exclusionsReady(idx.driver));
+  if (ready(idx.metaGet(marker))) return;
   idx.withTransaction(() => {
-    if (idx.metaGet(marker)) return;
+    const version = idx.metaGet(marker);
+    if (ready(version)) return;
+    rebuildExclusions(idx.driver);
+    if (version === "2") return;
+    if (version === "1") {
+      // Only refresh pending links. Already published semantic choices
+      // need a new review, never an automatic rewrite during migration.
+      for (const row of idx.driver.all<Source>(`SELECT artifact_filename AS artifactFilename,
+        raw_memory AS rawMemory,rollout_summary AS rolloutSummary,source_updated_at AS sourceUpdatedAt
+        FROM stage1_outputs WHERE status='pending' AND rollout_slug='user-preferences'`)) {
+        stageFacts(idx.driver,row,true);
+      }
+      idx.metaSet(marker,"2");
+      return;
+    }
     const rows = idx.stageList();
     const decisions = new Map<string,string>();
     if (rows.length) {
@@ -244,7 +289,7 @@ export function backfillFacts(idx: Index, root: string) {
       if (denied.size) idx.driver.run("INSERT OR IGNORE INTO memory_reviews VALUES(?,?,?)",[name,row.sourceUpdatedAt,JSON.stringify([...denied])]);
     }
     for (const row of rows) if (row.status === "pending") stageFacts(idx.driver,row);
-    idx.metaSet(marker,"1");
+    idx.metaSet(marker,"2");
   });
 }
 
@@ -352,67 +397,4 @@ export function factEpoch(root: string): string {
     return row?.stamp ?? "";
   } catch { return "unavailable"; }
   finally { db?.close(); }
-}
-
-/** Read one consistent view of source masks and unsupported exact copies.
- * A newly approved value can support the summary again, but it cannot
- * rehabilitate an old source. Disputed summaries are withheld as a whole. */
-export function readFactMasks(root: string) {
-  const path = indexDb(root);
-  const pending: Masks = new Map();
-  const rejected: Masks = new Map();
-  const unsupported = new Set<string>();
-  const masks = { pending, rejected, unsupported };
-  if (!existsSync(path)) return masks;
-  function add(target: Masks, source: string, digest: string) {
-    const set = target.get(source) ?? new Set<string>();
-    set.add(digest);
-    target.set(source, set);
-    if (digest !== "*") unsupported.add(digest);
-  }
-  let db: DbDriver | undefined;
-  try {
-    db = openDbSync(path,true);
-    db.run("BEGIN");
-    type Fact = {source: string; line_digest: string};
-    for (const r of db.all<Fact>(`SELECT a.source,a.line_digest FROM memory_facts d
-      JOIN memory_facts a ON a.version_id=d.replaces AND a.status='active' WHERE d.status='disputed'`)) {
-      add(pending, r.source, r.line_digest);
-    }
-    // A whole-source rejection stores only "*" in memory_reviews. Keep
-    // its exact digests too, including after a new checkpoint of that file.
-    // Expired candidates can be paraphrases accepted by a free-form writer.
-    // Expiry alone is not an explicit withdrawal.
-    for (const r of db.all<Fact>(`SELECT DISTINCT f.source,f.line_digest FROM memory_facts f
-      WHERE f.status IN ('superseded','forgotten','rejected')
-      AND NOT EXISTS (SELECT 1 FROM memory_facts a WHERE a.source=f.source
-        AND a.status='active' AND a.line_digest=f.line_digest)`)) {
-      add(rejected, r.source, r.line_digest);
-    }
-    for (const r of db.all<{source:string;rejected:string}>("SELECT source,rejected FROM memory_reviews WHERE rejected<>'[]'")) {
-      for (const digest of JSON.parse(r.rejected) as string[]) add(rejected, r.source, digest);
-    }
-    for (const r of db.all<{key:string;value:string}>("SELECT key,value FROM meta WHERE key GLOB 'retired_lines:*'")) {
-      const source = r.key.slice("retired_lines:".length);
-      for (const digest of JSON.parse(r.value) as string[]) add(rejected, source, digest);
-    }
-    // Probe only affected digests. One withdrawal should not require loading
-    // every active fact in a mature store. Stay below SQLite parameter limits.
-    const digests = [...unsupported];
-    for (let offset = 0; offset < digests.length; offset += 512) {
-      const batch = digests.slice(offset, offset + 512);
-      const sql = `SELECT source,line_digest FROM memory_facts
-        WHERE status='active' AND line_digest IN (${batch.map(() => "?").join(",")})`;
-      for (const {source, line_digest} of db.all<Fact>(sql, batch)) {
-        const mask = rejected.get(source);
-        if (!mask?.has("*") && !mask?.has(line_digest) && !pending.get(source)?.has(line_digest)) {
-          unsupported.delete(line_digest);
-        }
-      }
-    }
-    db.run("COMMIT");
-  } catch (error) {
-    if (!String(error).includes("no such table")) throw error;
-  } finally { db?.close(); }
-  return masks;
 }

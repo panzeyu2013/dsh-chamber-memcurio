@@ -275,6 +275,8 @@ export declare class Index {
         origin?: string | null;
     }): void;
     noteList(): AdHocNoteRow[];
+    /** Public reads use the file. Avoid loading archived note bodies into every lookup. */
+    pendingRememberFiles(filename?: string): string[];
     noteGet(id: string): AdHocNoteRow | undefined;
     /** Tombstone one note (B7). Only a NEVER-APPLIED note is revocable: an
      *  applied note has already been merged into the summary, so "revoking" it

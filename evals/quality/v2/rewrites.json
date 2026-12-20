@@ -3,12 +3,14 @@
     "25 个包 rc.3 rc.5 逐字节相同 拒答 错误码 peer 范围",
     "rc.3 rc.5 逐字节相同 拒答 错误码 peer 范围",
     "rc.3 rc.5 逐字节相同 25 个包",
-    "25 个包 rc.3 rc.5 逐字节相同 拒答错误码 peer 范围"
+    "25 个包 rc.3 rc.5 逐字节相同 拒答错误码 peer 范围",
+    "rc.3 rc.5 逐字节相同 拒答错误码"
   ],
   "q005": [
     "cordis schemastery 版本 Node 24",
     "cordis schemastery 依赖版本 alpha",
-    "cordis schemastery 依赖版本 Node 24.22.3"
+    "cordis schemastery 依赖版本 Node 24.22.3",
+    "cordis schemastery 依赖版本 alpha.2 Node 版本"
   ],
   "q015": [
     "recoverPendingGenerations consolidate.ts purge.ts adoption sweep",
@@ -21,7 +23,9 @@
   "q020": [
     "usage=0 artifact 删除 探针 保留",
     "探针 实锤 usage=0 块 artifact 全删",
-    "usage=0 artifact 全删 usage=1 全保留 探针"
+    "usage=0 artifact 全删 usage=1 全保留 探针",
+    "usage=0 usage=1 artifact 块 删除 保留 探针",
+    "探针实锤 usage=0 artifact 全删"
   ],
   "q024": [
     "stagePruneRetention stageSelect stageOutsideWindow",
@@ -29,14 +33,19 @@
     "stageSelect stageOutsideWindow stagePruneRetention",
     "stagePruneRetention"
   ],
-  "q028": [],
+  "q028": [
+    "node:sqlite compile_options FTS5 FTS3 virtual table"
+  ],
   "q034": [
     "自动 recovery adoption sweep pre-step 无人值守 只读 store paused store 边界",
     "0.1 recovery adoption sweep pre-step unattended read-only store paused",
-    "recovery adoption sweep pre-step read-only store paused store"
+    "recovery adoption sweep pre-step read-only store paused store",
+    "recovery adoption sweep pre-step unattended read-only store paused",
+    "recovery adoption sweep pre-step store paused 边界"
   ],
   "q046": [
     "R2-5 history production writers purge 快照 no-op",
-    "R2-5 history production writers purge 快照 no-op 不留档"
+    "R2-5 history production writers purge 快照 no-op 不留档",
+    "R2-5 history production writers 坏整合 可回退 purge 快照 no-op 不留档"
   ]
 }

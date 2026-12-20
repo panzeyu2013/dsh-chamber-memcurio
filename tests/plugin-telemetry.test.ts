@@ -1116,6 +1116,12 @@ describe("A4 MEMORY.md usage through the native tools", () => {
     expect(evidence.search({...result, hits: [{...hit, line: 2}]})).not.toHaveProperty("noNewEvidence");
     expect(evidence.search({...result, hits: [{...hit, content: "- New"}]})).not.toHaveProperty("noNewEvidence");
     const empty = {hits:[],blocked:0};
+    const attributed = {hits:[{...hit,preference:true as const}],blocked:0};
+    expect(evidence.search(attributed)).not.toHaveProperty("noNewEvidence");
+    expect(evidence.read(page)).toEqual({...page, noNewEvidence:true});
+    expect(evidence.search(attributed)).toEqual({...attributed, noNewEvidence:true});
+    expect(evidence.search(result)).not.toHaveProperty("noNewEvidence");
+    expect(evidence.search(empty)).not.toHaveProperty("noNewEvidence");
     const pass = new TurnEvidence();
     expect(pass.search(empty)).toEqual(empty);
     expect(pass.search(empty)).toEqual({...empty, noNewEvidence:true});

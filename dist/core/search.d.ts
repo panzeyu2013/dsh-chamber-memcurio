@@ -1,3 +1,4 @@
+import { Index } from "./db.js";
 import { type SearchBackendKind } from "./search-backend.js";
 export interface MemoryHit {
     rel: string;
@@ -8,6 +9,8 @@ export interface MemoryHit {
      *  the hit is real, but it is not part of the durable handbook until the
      *  next consolidation. */
     pending?: boolean;
+    /** Exact, live user preference with an attributed user evidence line. */
+    preference?: true;
     /** Every file/line carrying this exact line after global de-duplication.
      *  Present only when the line occurs in more than one location; the first
      *  entry is the primary `rel`/`line` the hit is ranked under. Boilerplate
@@ -130,6 +133,8 @@ export declare function usageRefsOfPlan(plan: MemoryUsagePlan): string[];
  *  the provenance of the block it lands in, so the selection window tracks real
  *  reuse (A4/A6). */
 export declare function searchMemory(root: string, query: string, topK: number, opts?: {
+    /** Borrow the integration's already-open index for this lookup only. */
+    index?: Index;
     trackUsage?: boolean;
     isPaused?: () => boolean;
     /** Internal/testing override of the per-call scan budget. */

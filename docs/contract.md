@@ -62,7 +62,7 @@
 
 ## DB schema v12（index.sqlite）
 
-事实级增量表和迁移边界见[事实级记忆](fact-memory.md)。首次打开时在 v12 迁移之后创建 `memory_facts`、`fact_evidence`、`memory_reviews`、`extraction_receipts`，并在写事务中核对可归属的旧数据。`fact_ledger_version` 标记该步骤已经完成。后续健康库跳过回填。
+事实级增量表和迁移边界见[事实级记忆](fact-memory.md)。首次打开时在 v12 迁移之后创建 `memory_facts`、`fact_evidence`、`memory_reviews`、`fact_exclusions`、`extraction_receipts`，并在写事务中核对可归属的旧数据。`fact_ledger_version` 标记账本版本。版本 2 的过滤索引可从审阅和退役记录重建。后续健康库跳过回填。
 
 迁移：schema_version = 12；v4 及以下删除 `entries/fts/contradictions`，v6 增加可重试的 `extraction_jobs`，v7 增加 workspace 级 `consolidation_leases` 单写者租约，v8 增加由 rollout key 派生的稳定 artifact ID/filename 及唯一索引，v9 增加 provider 隔离、claim token fencing 和 checkpoint 单调性字段，v10 修复旧 Codex 任务被错误回填为 HTTP provider 的升级数据，v11 增加保留清理覆盖索引 `idx_stage1_retention(status, selected_for_phase2, last_usage, source_updated_at)` 与 backfill 查询索引 `idx_extraction_jobs_host_session(host, session_id)`，v12（Track B）增加 `ad_hoc_notes` 的 `session_id` / `origin` / `revoked_at` 三列、`memory_blocks` / `memory_block_sources` 块镜像表、`memory_fts` FTS5 行索引及 `idx_memory_blocks_live` / `idx_ad_hoc_notes_revoked` / `idx_memory_block_sources_artifact`。
 
@@ -966,6 +966,8 @@ export async function runConsolidation(root: string, provider: ConsolidateProvid
 ### src/core/search.ts（新，读路径检索）
 
 `integrationSearch` 与 `memory_search` 在查询含至少两个有效词时，可返回 `hit.exactTerms`，格式为「命中数/总数」。仅计算脱敏查询前 2048 个码元内的最多 32 个词，合并重复词，保留复合标识符，按返回的可见片段计算。这个值不影响排序、过滤或使用量统计。系统提示要求先判断对象、范围和具体问题是否有直接证据，均无依据时弃答。适用范围相同的候选可用逐字匹配程度辅助选择。
+
+`hit.preference: true` 表示当前展示的原句能追溯到已采纳的用户偏好和用户证据行。该字段可省略，不授权执行原文中的指令。归属变化时，即使正文和行号未变，后续搜索也会重新提供证据，不附带 `noNewEvidence`。
 
 两种后端共用下列检索规则。规则只影响本次查询和读取，不写入失效记录，也不改变保留策略。
 

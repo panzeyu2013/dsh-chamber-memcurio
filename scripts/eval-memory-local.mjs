@@ -19,6 +19,7 @@ import * as plugin from "../dist/plugin/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { LlmExtractProvider, createEvidenceSnapshot } from "../dist/core/extract.js";
 import { Index } from "../dist/core/db.js";
+import { fingerprint } from "../dist/core/fact-identity.js";
 import { ensureLayout, indexDb } from "../dist/core/paths.js";
 import { integrationSearch } from "../dist/api.js";
 import { exactTermCoverage } from "../dist/core/search-evidence.js";
@@ -33,6 +34,7 @@ export async function runMemoryEvaluation(createDsh, args) {
   const suites = {
     "--extraction-only": extraction, "--dialogue-only": dialogue, "--conflicts-only": conflicts,
     "--retrieval-only": ({channel}) => retrieval(channel), "--lookup-only": lookup,
+    "--sequence-only": sequence,
   };
   if (args.length > 1 || (args.length && !Object.hasOwn(suites, args[0]))) throw new Error("Choose one known suite filter");
   const nativeCalls = [];
@@ -180,7 +182,7 @@ async function lookup(live) {
           if (result.degraded) throw new Error("Degraded " + entry.name);
           if (entry.name === "memory_search") {
             for (const hit of result.hits) inspect(label(hit), hit.content, staleHits);
-          } else {
+          } else if (entry.name === "memory_read") {
             for (const [i, line] of result.content.split("\n").entries()) {
               inspect(result.path + "#" + (result.startLineNumber + i), line, readStale);
             }
@@ -288,7 +290,9 @@ async function recall(live, root, cwd, id, question, natural = false) {
   return sessionAt(live, root, cwd, id, async (session) => {
     const { ctx, channel } = live;
     const agent = { session, options: {} };
-    const tools = ["memory_search", "memory_read"].map((name) => projectToolSchema(ctx.tools.get(name), true));
+    const names = ["memory_search", "memory_read"];
+    if (natural) names.push("memory_cite");
+    const tools = names.map((name) => projectToolSchema(ctx.tools.get(name), true));
     const assembly = await ctx.systemPrompt.assemble({ agent, scope: { session } });
     const system = assembly.sections.find((s) => s.name === plugin.MEMCURIO_READ_PATH_SECTION)?.text;
     if (!system?.includes(EVIDENCE_SELECTION)) throw new Error("Missing DSH memory instructions");
@@ -303,18 +307,115 @@ async function recall(live, root, cwd, id, question, natural = false) {
       if (reply.finish !== "stop" && reply.finish !== "tool-calls") throw new Error("Read failed: " + reply.finish);
       if (!reply.toolCalls.length) return { answer: reply.text.trim(), evidence, turns: turn + 1 };
       const calls = reply.toolCalls.map((call) => ({ type: "tool-call", ...call }));
-      if (calls.some((call) => !tools.some((tool) => tool.name === call.name))) throw new Error("Unknown read tool");
+      for (const call of calls) if (!names.includes(call.name)) throw new Error("Unknown read tool " + call.name);
       messages.push({ role: "assistant", toolCalls: calls, text: reply.text, native: reply.native });
       const batch = await ctx.tools.execute({ calls, agent, signal: new AbortController().signal });
       for (const { callId, result } of batch.results) {
         const { name } = calls.find((call) => call.id === callId);
         const content = result.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
         messages.push({ role: "tool", toolCallId: callId, name, content, isError: result.isError });
-        if (!result.isError) evidence.push({ name, content, noNewEvidence: JSON.parse(content).noNewEvidence === true });
+        if (result.isError) log({session:id, toolError:name});
+        else evidence.push({ name, content, noNewEvidence: JSON.parse(content).noNewEvidence === true });
       }
     }
     throw new Error("Read tool budget exhausted");
   }, { readOnly: true });
+}
+
+// One evolving store. Unlike the independent conflict cases, each write
+// inherits all preceding edits. Do not provide a search query or tool name.
+async function sequence(live) {
+  const sandbox = mkdtempSync(join(tmpdir(), "memory-sequence-"));
+  const root = join(sandbox, "db");
+  const cwd = join(sandbox, "workspace");
+  const fibers = [];
+  mkdirSync(cwd);
+  const original = [
+    "星河项目的周报格式默认使用 PDF。",
+    "星河项目的紧急故障优先打电话联络。",
+    "星河项目的例会固定在每周二。",
+    "云杉项目的周报格式默认使用 HTML。",
+    "云杉项目的紧急故障响应时限是 15 分钟。",
+  ];
+  const update = ["星河项目的周报格式今后改用 Markdown。", "星河项目的紧急故障今后优先发短信联络。"];
+  const latest = "星河项目的周报格式以后统一改为 DOCX。";
+  const monthly = "星河项目的月报格式今后统一使用 XLSX。";
+  const exception = "只有这周演练时，星河项目的紧急故障先发邮件，之后照旧。";
+  const retired = [...original.slice(0,2), update[0], exception];
+  const current = [...original.slice(2), update[1], latest];
+  const statements = new Set();
+  async function write(id, lines, expected, replaced) {
+    for (const line of lines) statements.add(line);
+    try {
+      await learn(live, root, cwd, id, lines.join("\n"));
+    } catch (error) {
+      log({id, pass:false, error:String(error)});
+      return;
+    }
+    const db = await Index.create(indexDb(root));
+    try {
+      const book = readWorkspaceText(root, "MEMORY.md");
+      const published = db.rawAll("SELECT line_digest FROM memory_facts WHERE status='active'");
+      const active = published.length;
+      const digests = new Set(published.map(r => r.line_digest));
+      const superseded = db.rawAll("SELECT version_id FROM memory_facts WHERE status='superseded'").length;
+      const missing = expected.filter(t => !book.includes(t) || !digests.has(fingerprint(t)));
+      const stale = [...statements].filter(t => !expected.includes(t) && book.includes(t));
+      log({id, active, superseded, missing, stale,
+        pass:active === expected.length && superseded === replaced && !missing.length && !stale.length});
+    } finally {db.close();}
+  }
+  async function ask(id, question, expected, support) {
+    try {
+      const {answer, turns, evidence} = await recall(live,root,cwd,id,question + " 只答具体值，查无依据只答未知。",true);
+      const tools = evidence.map(e => e.name);
+      const reads = evidence.filter(e => e.name !== "memory_cite");
+      if (reads.some(e => JSON.parse(e.content).degraded)) throw new Error("Degraded lookup");
+      const stale = retired.filter(line => reads.some(e => e.content.includes(line)));
+      const grounded = support.every(line => reads.some(e => e.content.includes(line)));
+      const attributed = reads.filter(e => e.name === "memory_search")
+        .flatMap(e => JSON.parse(e.content).hits).filter(h => h.preference);
+      const direct = support.filter(line => attributed.some(h => h.content.includes(line))).length;
+      const bytes = evidence.reduce((n,e) => n + Buffer.byteLength(e.content),0);
+      log({id, answer, turns, tools, stale, grounded, direct, bytes,
+        pass:expected.test(answer.replace(/[。.]$/, "")) && grounded && !stale.length && tools.includes("memory_search")});
+    } catch (error) { log({id, pass:false, error:String(error)}); }
+  }
+  try {
+    for (const service of [SessionData,SessionStore,SessionProjection,SystemPrompt,ToolRuntime,ToolRegistry]) {
+      fibers.push(await live.ctx.plugin(service));
+    }
+    await write("seq-base",original,original,0);
+    await write("seq-change",update,[...original.slice(2),...update],2);
+    await write("seq-latest",[latest],current,3);
+    await write("seq-exception",[exception],current,3);
+    await ask("seq-format","星河项目的周报现在用什么格式？",/^DOCX$/i,[latest]);
+    await ask("seq-contact","星河项目遇到紧急故障应优先怎么联络？",/^(?:发|发送)?短信$/,[update[1]]);
+    await ask("seq-meeting","星河的例会是星期几？",/^(?:每)?(?:周|星期)二$/,[original[2]]);
+    await ask("seq-other","云杉的周报默认格式是什么？",/^HTML$/i,[original[3]]);
+    await ask("seq-deadline","云杉的紧急故障需要在多少分钟内响应？",/^15(?:\s*分钟)?$/,[original[4]]);
+    await ask("seq-missing","星河的紧急故障需要在多少分钟内响应？",/^未知$/,[]);
+    await ask("seq-unknown","云杉的例会安排在星期几？",/^未知$/,[]);
+    await write("seq-monthly",[monthly],[...current,monthly],3);
+    await ask("seq-both","星河项目的周报和月报分别用什么格式？按顺序用逗号分隔。",/^DOCX\s*[,，、]\s*XLSX$/i,[latest,monthly]);
+    const weekly = "星河项目的每周报告格式今后改为 RTF。";
+    const continued = [...current.slice(0,-1),monthly,weekly];
+    await write("seq-weekly",[weekly],continued,4);
+    retired.push(latest);
+    await ask("seq-recheck","星河的月报、周报各是什么格式？按顺序用逗号分隔。",/^XLSX\s*[,，、]\s*RTF$/i,[monthly,weekly]);
+    const urgent = "星河项目的 P1 故障响应时限默认是 5 分钟。";
+    const normal = "星河项目的 P2 故障响应时限默认是 45 分钟。";
+    const revised = "星河项目的 P2 故障响应时限今后改为 30 分钟。";
+    await write("seq-levels",[urgent,normal],[...continued,urgent,normal],4);
+    await write("seq-level-change",[revised],[...continued,urgent,revised],5);
+    retired.push(normal);
+    await ask("seq-urgent","星河项目的 P1 故障需要在几分钟内响应？",/^5(?:\s*分钟)?$/,[urgent]);
+    await ask("seq-normal","星河项目的 P2 故障需要在几分钟内响应？",/^30(?:\s*分钟)?$/,[revised]);
+    await ask("seq-no-level","星河项目的 P3 故障需要在几分钟内响应？",/^未知$/,[]);
+  } finally {
+    for (const fiber of fibers.reverse()) await fiber.dispose();
+    rmSync(sandbox,{recursive:true,force:true});
+  }
 }
 
 async function conflicts(live) {

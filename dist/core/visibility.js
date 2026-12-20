@@ -1,5 +1,5 @@
 import { splitRawSections } from "./phase2-review.js";
-import { readFactMasks } from "./facts.js";
+import { readFactMasks } from "./fact-masks.js";
 import { fingerprint, taskSections } from "./fact-identity.js";
 import { canonical } from "./supersession.js";
 import { citationLineFilename, parseBlockHeaderFlags, parseMemoryGroups } from "./capacity.js";
@@ -34,7 +34,7 @@ function auditLines(book) {
 }
 /** Keep original line numbers. Retention pins never promote obsolete facts.
  * A citation shared with any live group is still valid evidence. */
-export function memoryVisibility(root) {
+export function memoryVisibility(root, targets = [], origins = false) {
     const hidden = new Set();
     const archived = new Set();
     const pinnedFiles = new Set();
@@ -52,7 +52,36 @@ export function memoryVisibility(root) {
         // Other files stay readable when the handbook cannot be parsed.
     }
     const audit = auditLines(book);
-    const { pending, rejected, unsupported } = readFactMasks(root);
+    const prefix = "rollout_summaries/";
+    const { preamble, groups, citedFilenames } = parseMemoryGroups(book);
+    const sources = new Set(citedFilenames);
+    for (const { rel, text } of targets) {
+        if (rel.startsWith(prefix))
+            sources.add(rel.slice(prefix.length));
+        if (rel === "raw_memories.md") {
+            for (const { name } of splitRawSections(text))
+                if (name)
+                    sources.add(name);
+        }
+    }
+    // Compute only when the database has withdrawals. A source can have a
+    // long revision history even if its visible recap is just one line.
+    const digests = () => {
+        const keys = new Set();
+        const collect = (text) => {
+            for (const line of text.split("\n"))
+                if (line.trim())
+                    keys.add(fingerprint(canonical(line)));
+        };
+        collect(book);
+        for (const { rel, text } of targets) {
+            if (rel === "memory_summary.md" || rel === "raw_memories.md" || rel.startsWith(prefix))
+                collect(text);
+        }
+        return keys;
+    };
+    const { pending, rejected, unsupported, preferences, hasWithdrawals } = readFactMasks(root, { sources, digests, origins });
+    const confirmed = new Map();
     const orphaned = (text) => unsupported.size > 0 && unsupported.has(fingerprint(canonical(text)));
     function withdrawn(source, text) {
         const mask = rejected.get(source);
@@ -64,8 +93,7 @@ export function memoryVisibility(root) {
     }
     const needsMask = pending.size || rejected.size;
     const hasFlags = audit.size || /^\s*stale:/im.test(book);
-    if (needsMask || hasFlags) {
-        const { preamble, groups } = parseMemoryGroups(book);
+    if (needsMask || hasFlags || preferences.size) {
         if (needsMask && preamble)
             preamble.split("\n").forEach((line, i) => {
                 if (orphaned(line))
@@ -77,13 +105,21 @@ export function memoryVisibility(root) {
                 group.text.split("\n").forEach((_, i) => {
                     (pinned ? archived : hidden).add(group.lineIndex + i + 1);
                 });
-            if (!needsMask)
+            if (!needsMask && !preferences.size)
                 continue;
             for (const task of taskSections(group.text)) {
                 const refs = task.citations.length ? task.citations : group.citations;
                 task.body.split("\n").forEach((line, i) => {
-                    if (/^\s*[-*]\s+/.test(line) && (refs.length ? refs.every(name => withdrawn(name, line)) : orphaned(line))) {
-                        hidden.add(group.lineIndex + task.first + i);
+                    if (!/^\s*[-*]\s+/.test(line))
+                        return;
+                    const number = group.lineIndex + task.first + i;
+                    if (refs.length ? refs.every(name => withdrawn(name, line)) : orphaned(line)) {
+                        hidden.add(number);
+                    }
+                    else if (preferences.size) {
+                        const digest = fingerprint(canonical(line));
+                        if (refs.some(name => preferences.get(name)?.has(digest) && !withdrawn(name, line)))
+                            confirmed.set(number, line);
                     }
                 });
             }
@@ -110,8 +146,15 @@ export function memoryVisibility(root) {
                 live.add(name);
         }
     }
-    const prefix = "rollout_summaries/";
     const uncitedRecap = (rel) => rel.startsWith(prefix) && !live.has(rel.slice(prefix.length));
+    function reviewedPreference(rel, line, text) {
+        if (!preferences.size)
+            return false;
+        if (rel === "MEMORY.md")
+            return confirmed.get(line) === text;
+        return rel.startsWith(prefix) && !uncitedRecap(rel) &&
+            preferences.get(rel.slice(prefix.length))?.has(fingerprint(canonical(text))) === true;
+    }
     // Decide admissibility once, before formatting or ranking. Explicit
     // historical reads can never override an attributed withdrawal.
     function classify(rel, line, text) {
@@ -137,10 +180,10 @@ export function memoryVisibility(root) {
         return "live";
     }
     function filter(rel, content, start = 1, includeHistory = false) {
+        if (rel === "raw_memories.md" && start > 1 && (pending.size || hasWithdrawals))
+            return "";
         if (!hidden.size && !archived.size && !audit.size && !pending.size && !rejected.size)
             return content;
-        if (rel === "raw_memories.md" && start > 1 && (pending.size || rejected.size))
-            return "";
         if (rel === "raw_memories.md") {
             return splitRawSections(content).map(({ name, text }) => text.split("\n").map(line => (name ? (obsolete.has(name) && !live.has(name)) || withdrawn(name, line) : orphaned(line)) || staleText.has(canonical(line)) ? "" : line).join("\n")).join("");
         }
@@ -153,5 +196,5 @@ export function memoryVisibility(root) {
             return "[historical] " + text;
         }).join("\n");
     }
-    return { classify, filter, uncitedRecap, disputed: pending.size > 0 };
+    return { classify, filter, uncitedRecap, reviewedPreference, disputed: pending.size > 0 };
 }

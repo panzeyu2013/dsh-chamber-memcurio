@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { integrationSearch, integrationRead, integrationRemember } from "../src/api.js";
 import { renderMemoryContext } from "../src/core/inject.js";
+import { correctionTarget, fingerprint, incompatible } from "../src/core/fact-identity.js";
 import { LlmLoopConsolidateProvider, runConsolidation, planConsolidation } from "../src/core/consolidate.js";
 import { Index } from "../src/core/db.js";
 import { createEvidenceSnapshot, LlmExtractProvider, stageSession } from "../src/core/extract.js";
@@ -95,6 +96,62 @@ test("a different entity or property cannot authorize retirement", async () => {
   await stage("c", other);
   await expect(publish("A")).rejects.toThrow();
   expect(book()).toContain(old);
+});
+
+test("independent report formats coexist, and a correction quarantines just the matching report", async () => {
+  const weekly = "海棠项目的周报格式默认用 PDF。";
+  const monthly = "海棠项目的月报格式今后统一使用 XLSX。";
+  const next = "海棠项目的每周报告格式改为 Markdown。";
+  await stage("weekly",weekly); await publish("add");
+  await stage("monthly",monthly);
+  expect((await integrationSearch(root,"海棠")).disputed).toBeFalsy();
+  await expect(publish("A")).rejects.toThrow();
+  await publish("B");
+  await checkVisible("海棠",[monthly,weekly],[]);
+  await stage("new-weekly",next);
+  expect((await integrationSearch(root,"海棠")).disputed).toBe(true);
+  await checkVisible("海棠",[monthly],[weekly,next]);
+  await expect(publish("B")).rejects.toThrow();
+  await publish("A");
+  await checkVisible("海棠",[monthly,next],[weekly]);
+  expect(db.rawAll("SELECT DISTINCT fact_id FROM memory_facts")).toHaveLength(2);
+});
+
+test("upgrading a pending cross-period dispute detaches its old identity without rewriting history", async () => {
+  const weekly = "Atlas weekly report format is PDF.";
+  const monthly = "Atlas monthly report format is now CSV.";
+  const next = "Atlas weekly report format is now HTML.";
+  await stage("week",weekly); await publish("add");
+  await stage("month",monthly);
+  db.driver.run(`UPDATE memory_facts SET status='disputed',
+    fact_id=(SELECT fact_id FROM memory_facts WHERE status='active'),
+    replaces=(SELECT version_id FROM memory_facts WHERE status='active') WHERE status='pending'`);
+  db.metaSet("fact_ledger_version","1");
+  db.close(); db = await Index.create(indexDb(root));
+  expect(db.rawAll("SELECT DISTINCT fact_id FROM memory_facts")).toHaveLength(2);
+  expect(db.rawAll("SELECT replaces FROM memory_facts WHERE status='pending'")).toEqual([{replaces:null}]);
+  await publish("B");
+  await stage("correction",next); await publish("A");
+  expect(db.rawAll("SELECT fact_id FROM memory_facts WHERE status='active'")).toHaveLength(2);
+  await checkVisible("Atlas",[monthly,next],[weekly]);
+});
+
+test("an explicit context mismatch vetoes replacement without treating a changed value as scope", () => {
+  for (const [a,b] of [
+    ["Atlas weekly report format is PDF.", "Atlas monthly report format is now CSV."],
+    ["Atlas production timeout is 30s.", "Atlas staging timeout is now 5s."],
+    ["远山项目的 P1 响应时限是 15 分钟。","远山项目的 P2 响应时限今后改为 1 小时。"],
+    ["远山项目的季度报告格式为 PDF。","远山项目的年报格式以后改用 CSV。"],
+  ] as const) {
+    expect(incompatible(a,b,true)).toBe(true);
+    expect(correctionTarget(a,b)).toBe(false);
+  }
+  expect(correctionTarget("Atlas meetings are weekly.", "Atlas meetings are now monthly.")).toBe(true);
+  expect(correctionTarget("Atlas incident priority is P1.", "Atlas incident priority is now P2.")).toBe(true);
+  expect(incompatible("Atlas deploy target is staging.", "Atlas deploy target is now production.",true)).toBe(false);
+  expect(correctionTarget("Atlas weekly report format is PDF.","Atlas report format is now HTML.")).toBe(false);
+  expect(correctionTarget("Atlas P1 and P2 incident timeout is 10s.","Atlas P1 and P2 incident timeout is now 12s.")).toBe(false);
+  expect(correctionTarget("Atlas production timeout is 30s.", "Atlas prod timeout is now 50s.")).toBe(true);
 });
 
 test("usage and hard purge respect per-task evidence even inside a shared group", async () => {
@@ -319,6 +376,62 @@ test("an explicit revocation skipped in a dialogue receives one bounded second c
   expect(dialoguePreferences(withdrawn)).toBeUndefined();
 });
 
+test("receipt-only aliases survive replacement, rollback, old readers and repair", async () => {
+  const source = "previous.md";
+  const key = "retired_lines:" + source;
+  const path = "rollout_summaries/" + source;
+  const alias = "AmberField";
+  const content = "- " + alias + "\n- BlueField";
+  const marks = JSON.stringify([fingerprint(alias),fingerprint(alias)]);
+  writeWorkspaceText(root,path,content);
+  writeWorkspaceText(root,"memory_summary.md",content);
+  db.metaSet(key,marks);
+  const projected = () => db.rawAll("SELECT line_digest FROM fact_exclusions ORDER BY source");
+  expect(projected()).toEqual([{line_digest:fingerprint(alias)}]);
+  expect(renderMemoryContext(root)).not.toContain(alias);
+  expect(renderMemoryContext(root)).toContain("BlueField");
+  expect((await integrationRead(root,{path})).content).toBe("\n- BlueField");
+  await checkVisible("AmberField",[],[alias]);
+  expect(() => db.withTransaction(() => {
+    db.metaSet(key,"[]");
+    expect(projected()).toEqual([]);
+    throw new Error("roll back");
+  })).toThrow("roll back");
+  expect(renderMemoryContext(root)).not.toContain(alias);
+  db.driver.run("INSERT INTO memory_reviews VALUES(?,?,?)",[source,"1",marks]);
+  db.metaSet(key,"[]");
+  expect(projected()).toHaveLength(1);
+  db.driver.run("UPDATE memory_reviews SET rejected='[]' WHERE source=?",[source]);
+  expect(renderMemoryContext(root)).toContain(alias);
+  db.driver.run("DROP TRIGGER exclude_meta_insert");
+  db.metaSet(key,marks);
+  expect(projected()).toHaveLength(0);
+  expect(renderMemoryContext(root)).not.toContain(alias);
+  db.close(); db = await Index.create(indexDb(root));
+  expect(projected()).toHaveLength(1);
+  db.driver.run("DROP TABLE fact_exclusions");
+  expect(renderMemoryContext(root)).not.toContain(alias);
+  db.close(); db = await Index.create(indexDb(root));
+  expect(projected()).toHaveLength(1);
+  db.metaDelete(key);
+  expect(projected()).toEqual([]);
+  expect(renderMemoryContext(root)).toContain(alias);
+});
+
+test("unattributed copies check the entire batch, including a whole-source denial of independent support", async () => {
+  const source = (await stage("active",old)).slice("rollout_summaries/".length);
+  await publish("add");
+  const content = [...Array.from({length:850},(_,i) => "- unrelated " + i),"- " + old].join("\n");
+  writeWorkspaceText(root,"memory_summary.md",content);
+  db.metaSet("retired_lines:elsewhere.md",JSON.stringify([fingerprint(old)]));
+  const read = () => integrationRead(root,{path:"memory_summary.md",lineOffset:851,maxLines:1});
+  expect((await read()).content).toContain(old);
+  db.driver.run("INSERT OR REPLACE INTO memory_reviews VALUES(?,?,?)",[source,"r",'["*"]']);
+  expect((await read()).content).toBe("");
+  db.driver.run("DELETE FROM memory_reviews WHERE source=?",[source]);
+  expect((await read()).content).toContain(old);
+});
+
 test("retired evidence cannot be restored by pasting its old source text back", async () => {
   const path = await stage("a",old);
   await publish("add");
@@ -375,6 +488,25 @@ test("a later active source can support the same text in the summary without rev
 });
 
 
+test("an unchanged rule keeps its original evidence across checkpoints without lending it to a correction", async () => {
+  const date = new Date(++time).toISOString();
+  const evidence = createEvidenceSnapshot([{kind:"user",text:old+"\n"+other}]);
+  const provider = new LlmExtractProvider(scriptedChannel([turn("save_preferences",{lines:[1,2]})]));
+  await stageSession(root,{workdir:cwd,host:"dsh",sessionId:"shared",startedAt:date,endedAt:date,messages:1,tools:[],files:[],evidence},provider);
+  await publish("add","add");
+  await stage("shared",current);
+  await publish("A");
+  const active = db.rawAll(`SELECT e.evidence_hash,e.line FROM fact_evidence e
+    JOIN memory_facts f ON f.version_id=e.version_id WHERE f.status='active'`);
+  expect(active).toEqual([{evidence_hash:evidence.contentHash,line:2}]);
+  const {hits} = await integrationSearch(root,"Atlas",5,{trackUsage:false});
+  expect(hits.find(hit => hit.content.includes(other))?.preference).toBe(true);
+  expect(hits.find(hit => hit.content.includes(current))?.preference).toBeUndefined();
+  await purgeRollout(root,"dsh|shared");
+  expect(db.rawAll("SELECT * FROM fact_evidence")).toHaveLength(0);
+  expect(db.rawAll("SELECT * FROM fact_exclusions")).toHaveLength(0);
+});
+
 test("typed evidence points to the precise user line and purge removes the pointer", async () => {
   const date = new Date(++time).toISOString();
   const evidence = createEvidenceSnapshot([
@@ -388,6 +520,13 @@ test("typed evidence points to the precise user line and purge removes the point
   expect(db.rawAll("SELECT evidence_hash,item,line,role FROM fact_evidence")).toEqual([
     {evidence_hash:evidence.contentHash,item:2,line:2,role:"user"},
   ]);
+  for (const backend of ["lexical","fts5"] as const) {
+    const result = await integrationSearch(root,"Atlas",5,{backend,trackUsage:false});
+    expect(result.hits.find(hit => hit.content.includes(old))?.preference).toBe(true);
+    expect(result.hits.filter(hit => hit.preference)).toHaveLength(1);
+  }
+  db.driver.run("UPDATE fact_evidence SET role='assistant'");
+  expect((await integrationSearch(root,"Atlas")).hits.some(hit => hit.preference)).toBe(false);
   await purgeRollout(root,"dsh|origins");
   expect(db.rawAll("SELECT * FROM fact_evidence")).toHaveLength(0);
 });

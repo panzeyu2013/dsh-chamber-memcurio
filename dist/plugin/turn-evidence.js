@@ -3,24 +3,25 @@ import { createHash } from "node:crypto";
 // retrieval, limit tool calls, or treat a repeated passage as proof of absence.
 const MAX_LINES = 256;
 export class TurnEvidence {
-    seen = new Set();
-    searched = false;
-    repeated(rel, line, content) {
+    seen = new Map();
+    empty = false;
+    repeated(rel, line, content, preference) {
         const digest = createHash("sha256").update(JSON.stringify([rel, line, content])).digest("hex");
-        if (this.seen.has(digest))
+        const prior = this.seen.get(digest);
+        if (prior !== undefined && (preference === undefined || prior === preference))
             return true;
-        if (this.seen.size < MAX_LINES)
-            this.seen.add(digest);
+        if (prior !== undefined || this.seen.size < MAX_LINES)
+            this.seen.set(digest, preference ?? false);
         return false;
     }
     search(result) {
         if (result.degraded || result.truncated || result.blocked || result.disputed ||
             result.hits.some(h => h.pending))
             return result;
-        let repeated = this.searched;
-        this.searched = true;
+        let repeated = result.hits.length > 0 || this.empty;
+        this.empty = result.hits.length === 0;
         for (const hit of result.hits) {
-            if (!this.repeated(hit.rel, hit.line, hit.content))
+            if (!this.repeated(hit.rel, hit.line, hit.content, !!hit.preference))
                 repeated = false;
         }
         return repeated ? { ...result, noNewEvidence: true } : result;

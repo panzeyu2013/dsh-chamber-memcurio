@@ -412,11 +412,11 @@ export async function searchMemory(root, query, topK, opts = {}) {
         maxScanLines: opts.maxScanLines ?? MAX_SEARCH_SCAN_LINES,
         maxScanMs: opts.maxScanMs ?? MAX_SEARCH_SCAN_MS,
     };
-    const collection = await collectCandidates(root, { terms, phrase }, budgets, backend);
+    const collection = await collectCandidates(root, { terms, phrase }, budgets, backend, opts.index);
     blocked = collection.blocked;
     const { candidates, documentFrequency, lineCount } = collection;
     const groups = new Map();
-    const { classify, uncitedRecap, disputed } = memoryVisibility(root);
+    const { classify, uncitedRecap, reviewedPreference, disputed } = memoryVisibility(root, candidates, true);
     for (const candidate of candidates) {
         const state = classify(candidate.rel, candidate.line, candidate.text);
         if (state === "hidden" || state === "audit")
@@ -471,10 +471,14 @@ export async function searchMemory(root, query, topK, opts = {}) {
     }
     const scored = [];
     for (const group of rankEvidence(groups.values(), q, terms, words)) {
+        const content = redactSecrets(group.text).text;
+        const preference = !group.pending && !group.archived && content === group.text && content.length <= 500 &&
+            reviewedPreference(group.primary.rel, group.primary.line, group.text);
         scored.push({
             rel: group.primary.rel,
             line: group.primary.line,
-            content: redactSecrets(group.text).text,
+            content,
+            ...(preference ? { preference: true } : {}),
             score: Math.round(group.score * 1000) / 1000,
             ...(group.pending ? { pending: true } : {}),
             ...(group.locators.length > 1 ? { locators: group.locators } : {}),

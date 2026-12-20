@@ -1,3 +1,4 @@
+import { Index } from "./db.js";
 export type AdHocKind = "remember" | "forget" | "update";
 export interface AdHocNote {
     id: string;
@@ -173,7 +174,7 @@ export declare const NOTE_DIR = "extensions/ad_hoc/notes/";
 export declare function safeNoteText(root: string, filename: string): string | undefined;
 /** User requests to forget/update and archived files are operator records.
  * Only pending remember facts are public, and their file wins over the row. */
-export declare function visibleNotes(root: string, filename?: string): Promise<Array<{
+export declare function visibleNotes(root: string, filename?: string, provided?: Index): Promise<Array<{
     filename: string;
     content: string;
 }>>;

@@ -381,7 +381,7 @@ export async function integrationSearch(
   return withReadIndex<IntegrationSearchResult>(
     root,
     async (index) => {
-      const result = await searchMemory(root, query, topK, options);
+      const result = await searchMemory(root, query, topK, { ...options, index });
       if (options.isPaused?.()) throw new Error("memcurio: memory is disabled for this workspace");
       const safeQuery = redactSecrets(query).text;
       auditReadFace(index, "integration.search", "-", `${safeQuery} -> ${result.hits.length} hits`);

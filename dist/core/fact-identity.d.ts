@@ -3,6 +3,7 @@ export declare function anchors(text: string): {
     subject: string;
     property: string;
 };
+export declare function signalsRevision(text: string): boolean;
 /** A marked correction with a known entity and attribute must be resolved
  * explicitly. Use this only as a guard; it is never a proof of replacement. */
 export declare function correctionTarget(before: string, after: string): boolean;

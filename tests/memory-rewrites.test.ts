@@ -23,7 +23,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 for (const backend of ["lexical", "fts5"] as const) {
   test(backend + " preserves the target without known stale locators across DSH search rewrites", async () => {
     expect(Object.keys(rewrites)).toHaveLength(9);
-    expect(new Set(Object.values(rewrites).flat()).size).toBeGreaterThanOrEqual(23);
+    expect(new Set(Object.values(rewrites).flat()).size).toBeGreaterThanOrEqual(28);
     for (const { rel, content } of JSON.parse(read("fixtures/workspace.json")).files) writeWorkspaceText(root, rel, content);
     const failures = [];
     for (const [id, variants] of Object.entries(rewrites)) {
@@ -60,6 +60,20 @@ for (const backend of ["lexical", "fts5"] as const) {
     expect(await search("unstable")).toContain(fragment);
     writeWorkspaceText(root, "MEMORY.md", ["# Task Group: live", "", primary, "- " + path].join("\n"));
     expect(await search(query)).toContain(fragment);
+  });
+
+  test(backend + " an answer cue inside a weak question is not independent confirmation", async () => {
+    const question = "- Does Cedar support compression?";
+    const result = "- Cedar supports encryption";
+    const query = "Cedar payroll migration rollout";
+    writeWorkspaceText(root, "MEMORY.md", "- Cedar payroll migration rollout");
+    writeWorkspaceText(root, "rollout_summaries/draft.md", question + "\n" + result);
+    const find = async (q: string) => (await integrationSearch(root,q,10,{backend,trackUsage:false})).hits.map(h => h.content);
+    expect(await find(query)).not.toContain(question);
+    expect(await find(query)).toContain(result);
+    expect(await find("Cedar")).toContain(question);
+    expect(await find(query + " compression")).toContain(question);
+    expect(await find("historical " + query)).toContain(question);
   });
 
   test(backend + " a shared recap keeps live facts without promoting a neighboring pinned one", async () => {

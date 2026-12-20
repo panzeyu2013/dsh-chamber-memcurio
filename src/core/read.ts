@@ -221,7 +221,7 @@ export async function readMemory(
   let content: string;
   let truncated: boolean;
   let scanCapped = false;
-  const visibility = memoryVisibility(root);
+  const visibility = (text: string) => memoryVisibility(root,[{rel:canonical,text}]);
   // Preserve a direct citation lookup. A broader page must not pull in
   // unrelated history just because it borders the requested evidence.
   const history = opts.includeHistory ?? (opts.lineOffset !== undefined && opts.maxLines === 1);
@@ -241,11 +241,12 @@ export async function readMemory(
     // A capped scan cannot prove the line does not exist beyond the 8 MiB
     // prefix. Return an empty, explicitly truncated window instead of
     // misreporting the file length (review r16 P2-1).
-    content = visibility.filter(canonical, window.lines.join("\n"), start, history);
+    const raw = window.lines.join("\n");
+    content = visibility(raw).filter(canonical, raw, start, history);
     truncated = window.truncated;
   } else {
     const raw = note?.content ?? readFileSync(resolved, "utf-8");
-    const lines = visibility.filter(canonical, raw, 1, history).split("\n");
+    const lines = visibility(raw).filter(canonical, raw, 1, history).split("\n");
     if (start > lines.length) {
       throw new Error(`line offset ${start} exceeds file length`);
     }

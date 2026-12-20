@@ -25,6 +25,8 @@ export interface MemoryHit {
    *  the hit is real, but it is not part of the durable handbook until the
    *  next consolidation. */
   pending?: boolean;
+  /** Exact, live user preference with an attributed user evidence line. */
+  preference?: true;
   /** Every file/line carrying this exact line after global de-duplication.
    *  Present only when the line occurs in more than one location; the first
    *  entry is the primary `rel`/`line` the hit is ranked under. Boilerplate
@@ -460,6 +462,8 @@ export async function searchMemory(
   query: string,
   topK: number,
   opts: {
+    /** Borrow the integration's already-open index for this lookup only. */
+    index?: Index;
     trackUsage?: boolean;
     isPaused?: () => boolean;
     /** Internal/testing override of the per-call scan budget. */
@@ -512,7 +516,7 @@ export async function searchMemory(
     maxScanLines: opts.maxScanLines ?? MAX_SEARCH_SCAN_LINES,
     maxScanMs: opts.maxScanMs ?? MAX_SEARCH_SCAN_MS,
   };
-  const collection = await collectCandidates(root, { terms, phrase }, budgets, backend);
+  const collection = await collectCandidates(root, { terms, phrase }, budgets, backend, opts.index);
   blocked = collection.blocked;
   const { candidates, documentFrequency, lineCount } = collection;
 
@@ -533,7 +537,7 @@ export async function searchMemory(
     distinctScore: number;
   }
   const groups = new Map<string, ScoredGroup>();
-  const { classify, uncitedRecap, disputed } = memoryVisibility(root);
+  const { classify, uncitedRecap, reviewedPreference, disputed } = memoryVisibility(root,candidates,true);
   for (const candidate of candidates) {
     const state = classify(candidate.rel, candidate.line, candidate.text);
     if (state === "hidden" || state === "audit") continue;
@@ -584,10 +588,14 @@ export async function searchMemory(
 
   const scored: MemoryHit[] = [];
   for (const group of rankEvidence(groups.values(), q, terms, words)) {
+    const content = redactSecrets(group.text).text;
+    const preference = !group.pending && !group.archived && content === group.text && content.length <= 500 &&
+      reviewedPreference(group.primary.rel,group.primary.line,group.text);
     scored.push({
       rel: group.primary.rel,
       line: group.primary.line,
-      content: redactSecrets(group.text).text,
+      content,
+      ...(preference ? { preference: true } : {}),
       score: Math.round(group.score * 1000) / 1000,
       ...(group.pending ? { pending: true } : {}),
       ...(group.locators.length > 1 ? { locators: group.locators } : {}),

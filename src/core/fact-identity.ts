@@ -27,18 +27,59 @@ export function anchors(text: string) {
   return { subject, property };
 }
 
+// A property is not a unique address. Restrict period words to report
+// names: changing how often a meeting occurs is a change of value.
+const periods = [
+  /日报|每日(?:报告|报表)|\bdaily reports?\b/i,
+  /周报|周度(?:报告|报表)|\bweekly reports?\b/i,
+  /月报|月度(?:报告|报表)|\bmonthly reports?\b/i,
+  /季报|季度(?:报告|报表)|\bquarterly reports?\b/i,
+  /年报|年度(?:报告|报表)|\b(?:annual|yearly) reports?\b/i,
+];
+const environments = [
+  /生产环境|线上环境|\bprod(?:uction)?\b/i,
+  /预发(?:布)?环境|\bstaging\b/i,
+  /测试环境|\btest environment\b/i,
+  /开发环境|\bdev(?:elopment)? environment\b/i,
+];
+
+function qualifiers(text: string) {
+  const found = (patterns: RegExp[]) => patterns.flatMap((pattern,i) => pattern.test(text) ? [i] : []);
+  // Scope can itself be the value being set. Do not veto a switch of
+  // deployment target or incident priority as if it concerned two rules.
+  const target = /部署到|部署目标|目标环境|环境(?:是|设为|改为)|\b(?:deploy(?:ment)? (?:to|target)|target environment)\b/i.test(text);
+  const priority = /(?:优先级|故障等级|严重级别|\b(?:priority|severity)\b)[^\n。.,，]{0,12}(?:是|为|[:=]|\bis\b|\bto\b)\s*(?:now\s+)?(?:p|sev)[ -]?\d/i.test(text);
+  const severity = priority ? [] : [...text.matchAll(/(?<![a-z0-9_])(?:p|sev)[ -]?(\d{1,2})(?![a-z0-9_])/gi)]
+    .map(match => match[0].toLowerCase().replace(/[ -]/g,""));
+  return [found(periods), target ? [] : found(environments), [...new Set(severity)].sort()].map(group => group.join(","));
+}
+
+/** Explicitly different qualifiers veto a replacement. Incomplete or
+ * compound scopes must not force a replacement or quarantine on their own. */
+function compareQualifiers(before: string, after: string) {
+  const a = qualifiers(before), b = qualifiers(after);
+  if (a.some((value,i) => value && b[i] && value !== b[i])) return "different";
+  if (a.some((value,i) => value !== b[i] || value.includes(","))) return "uncertain";
+  return "same";
+}
+
+export function signalsRevision(text: string) {
+  return /作废|取代|今后|以后|改用|改成|改为|废止|切回|不再|替换|\b(?:instead|replace|now|no longer|from now on)\b/i.test(text);
+}
+
 /** A marked correction with a known entity and attribute must be resolved
  * explicitly. Use this only as a guard; it is never a proof of replacement. */
 export function correctionTarget(before: string, after: string) {
   const a = anchors(before), b = anchors(after);
   return before !== after && !!a.subject && a.subject === b.subject && !!a.property && a.property === b.property &&
-    /作废|取代|今后|以后|改用|改成|改为|废止|切回|不再|替换|\b(?:instead|replace|now|no longer|from now on)\b/i.test(after);
+    signalsRevision(after) && compareQualifiers(before,after) === "same";
 }
 
 export function incompatible(a: string, b: string, strict = false) {
   const left = anchors(a), right = anchors(b);
   if (left.subject && right.subject && left.subject !== right.subject) return true;
   if (left.property && right.property && left.property !== right.property) return true;
+  if (compareQualifiers(a,b) === "different") return true;
   if (!strict || (left.subject && left.subject === right.subject)) return false;
   const tokens = (s: string) => s.toLowerCase().match(/[a-z0-9_-]{3,}|(?=[\p{Script=Han}]{2})[\p{Script=Han}]/gu) ?? [];
   const overlap = new Set(tokens(a));

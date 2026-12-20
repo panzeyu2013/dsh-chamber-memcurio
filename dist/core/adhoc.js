@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Index, isPendingNote } from "./db.js";
+import { Index } from "./db.js";
 import { invalidatedNoteIds } from "./memory-lifecycle.js";
 import { indexDb, ensureLayout, adHocNotesDir, resolveWorkspacePath } from "./paths.js";
 import { newEntryId } from "./ids.js";
@@ -802,22 +802,20 @@ export function safeNoteText(root, filename) {
 }
 /** User requests to forget/update and archived files are operator records.
  * Only pending remember facts are public, and their file wins over the row. */
-export async function visibleNotes(root, filename) {
+export async function visibleNotes(root, filename, provided) {
     if (!existsSync(indexDb(root)))
         return [];
     try {
-        const idx = await Index.create(indexDb(root));
+        const idx = provided ?? await Index.create(indexDb(root));
         try {
-            return idx.noteList().flatMap((row) => {
-                if ((filename !== undefined && filename !== row.filename) ||
-                    !isPendingNote(row) || row.kind !== "remember")
-                    return [];
-                const content = safeNoteText(root, row.filename);
-                return content ? [{ filename: row.filename, content }] : [];
+            return idx.pendingRememberFiles(filename).flatMap((name) => {
+                const content = safeNoteText(root, name);
+                return content ? [{ filename: name, content }] : [];
             });
         }
         finally {
-            idx.close();
+            if (!provided)
+                idx.close();
         }
     }
     catch {

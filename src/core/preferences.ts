@@ -190,13 +190,13 @@ export function preferenceReview(input: ConsolidateInput, diff: string) {
     ...incoming.facts,
   ] : chinese ? [
     "新会话记录如下。", ...incoming.facts,
-    `哪条旧规则已被明确、长期替代？必须是同一对象、同一范围、同一事项，新旧规则不能同时有效。项目名称不同的规则互不影响，必须选 ${add}。`,
+    `哪条旧规则已被明确、长期替代？必须是同一对象、同一范围、同一事项，新旧规则不能同时有效。不同项目、报表周期、环境或故障等级的规则可以共存，选 ${add}。`,
     ...options,
     `${add}. 不同对象或独立的新规则，保留全部并新增。`,
     `${discard}. 重复或不确定，放弃新记录。`,
   ] : [
     "Incoming user statements", ...incoming.facts,
-    `Which old rule has been permanently replaced? Match the same subject, scope and setting. For different projects choose ${add}.`,
+    `Which old rule has been permanently replaced? Match the same subject, scope and setting. For distinct projects, reports, environments or incident levels choose ${add}.`,
     ...options,
     `${add}. Add a new independent rule, retaining existing rules.`,
     `${discard}. Discard a duplicate or uncertain statement.`,

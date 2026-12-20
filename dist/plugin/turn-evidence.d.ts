@@ -1,7 +1,7 @@
 import type { IntegrationReadResult, IntegrationSearchResult } from "../api.js";
 export declare class TurnEvidence {
     private readonly seen;
-    private searched;
+    private empty;
     private repeated;
     search(result: IntegrationSearchResult): IntegrationSearchResult | {
         noNewEvidence: boolean;

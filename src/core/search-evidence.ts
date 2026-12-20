@@ -181,6 +181,12 @@ export function rankEvidence<T extends Evidence>(groups: Iterable<T>, query: str
     : fullMatch);
   const tentative = lead && (lead.archived || QUESTION.test(lead.text.trimEnd()));
   return entries.filter((entry) => {
+    // A prompt like "Does X support Y?" matches answer vocabulary but adds
+    // no evidence when a more specific statement covers all its terms.
+    // This also applies to a neutral lookup whose best passage is pinned.
+    if (lead && distinctWords >= 3 && !entry.pending && !entry.referenced && entry.uncitedRecap &&
+        QUESTION.test(entry.text.trimEnd()) && !QUESTION.test(lead.text.trimEnd()) &&
+        entry.matches.size * 2 < lead.matches.size && covers(lead,entry)) return false;
     if (focused && !entry.pending && !entry.referenced && entry.matches.size * 2 < terms.length &&
         (fullMatch || entry.archived || QUESTION.test(entry.text.trimEnd()))) {
       return tentative && !entry.archived && !QUESTION.test(entry.text.trimEnd()) &&

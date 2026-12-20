@@ -6,23 +6,24 @@ import type { IntegrationReadResult, IntegrationSearchResult } from "../api.js";
 const MAX_LINES = 256;
 
 export class TurnEvidence {
-  private readonly seen = new Set<string>();
-  private searched = false;
+  private readonly seen = new Map<string, boolean>();
+  private empty = false;
 
-  private repeated(rel: string, line: number, content: string): boolean {
+  private repeated(rel: string, line: number, content: string, preference?: boolean): boolean {
     const digest = createHash("sha256").update(JSON.stringify([rel, line, content])).digest("hex");
-    if (this.seen.has(digest)) return true;
-    if (this.seen.size < MAX_LINES) this.seen.add(digest);
+    const prior = this.seen.get(digest);
+    if (prior !== undefined && (preference === undefined || prior === preference)) return true;
+    if (prior !== undefined || this.seen.size < MAX_LINES) this.seen.set(digest, preference ?? false);
     return false;
   }
 
   search(result: IntegrationSearchResult) {
     if (result.degraded || result.truncated || result.blocked || result.disputed ||
         result.hits.some(h => h.pending)) return result;
-    let repeated = this.searched;
-    this.searched = true;
+    let repeated = result.hits.length > 0 || this.empty;
+    this.empty = result.hits.length === 0;
     for (const hit of result.hits) {
-      if (!this.repeated(hit.rel, hit.line, hit.content)) repeated = false;
+      if (!this.repeated(hit.rel, hit.line, hit.content, !!hit.preference)) repeated = false;
     }
     return repeated ? { ...result, noNewEvidence: true } : result;
   }

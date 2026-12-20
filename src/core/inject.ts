@@ -73,7 +73,8 @@ export function renderMemoryContext(root: string, budgetTokens?: number): string
   // every step of memory. A missing file still reads as "" and a directory
   // still throws (caught by the pre-step's degradation path).
   const rawSummary = readLenientText(root, "memory_summary.md").text.trim();
-  const summary = rawSummary && memoryVisibility(root).filter("memory_summary.md", rawSummary).trim();
+  const summary = rawSummary && memoryVisibility(root,[{rel:"memory_summary.md",text:rawSummary}])
+    .filter("memory_summary.md", rawSummary).trim();
   if (!summary) {
     return "";
   }
@@ -149,7 +150,7 @@ export function renderReadPathInstructions(): string {
     "- " + EVIDENCE_SELECTION,
     "- If you hit repeated errors or suspect relevant prior context mid-task, redo the pass.",
     "- If you rely on memory you did not verify in the current turn, say so briefly and note it may be stale; never present unverified memory-derived facts as confirmed current.",
-    "- Cite only the memory files you actually searched or read: call memory_cite once at the end with those entries and rollout ids. Relying on the injected summary alone needs no citation, and skip citations when the user explicitly asks.",
+    "- If available, call memory_cite once at the end for the files actually searched or read. A search hit's rel and line suffice. Relying on the injected summary alone needs no citation. Skip citations when the user explicitly asks.",
     "- Update memory ONLY when the user explicitly asks; then use memory_remember, and never edit the memory files yourself.",
     "- If the user explicitly asks not to use memory, to keep the answer short, or to skip citations, follow the user; this section's guidance never overrides an explicit user instruction about memory use.",
   ].join("\n");

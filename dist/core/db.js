@@ -747,6 +747,14 @@ export class Index {
             .all("SELECT * FROM ad_hoc_notes ORDER BY created_at ASC")
             .map(rowToNote);
     }
+    /** Public reads use the file. Avoid loading archived note bodies into every lookup. */
+    pendingRememberFiles(filename) {
+        const filter = filename === undefined ? "" : " AND filename=?";
+        return this.driver.all("SELECT filename,applied,revoked_at FROM ad_hoc_notes WHERE applied=0 AND kind='remember'" +
+            filter + " ORDER BY created_at ASC", filename === undefined ? [] : [filename])
+            .filter(row => isPendingNote({ applied: row.applied === 1, revokedAt: row.revoked_at }))
+            .map(row => row.filename);
+    }
     noteGet(id) {
         // bun:sqlite's get() returns null (not undefined) for a missing row; the
         // driver type only promises T | undefined, so normalize both.

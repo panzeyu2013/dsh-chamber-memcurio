@@ -40,12 +40,4 @@ export declare function planFacts(idx: Index, pending: string[], skipped: string
 /** A session that already received a static summary must recheck facts when
  * a correction arrives or a generation invalidates the old snapshot. */
 export declare function factEpoch(root: string): string;
-/** Read one consistent view of source masks and unsupported exact copies.
- * A newly approved value can support the summary again, but it cannot
- * rehabilitate an old source. Disputed summaries are withheld as a whole. */
-export declare function readFactMasks(root: string): {
-    pending: Masks;
-    rejected: Masks;
-    unsupported: Set<string>;
-};
 export {};

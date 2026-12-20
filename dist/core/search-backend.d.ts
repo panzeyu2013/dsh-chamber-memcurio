@@ -1,3 +1,4 @@
+import { Index } from "./db.js";
 export type SearchBackendKind = "lexical" | "fts5";
 /** Production default: the byte-for-byte reference path. The settings switch
  *  and A/B runs opt into `fts5` explicitly. */
@@ -42,7 +43,7 @@ export interface SearchQuery {
 }
 export interface SearchBackend {
     readonly kind: SearchBackendKind;
-    collect(root: string, query: SearchQuery, budgets: SearchBudgets): Promise<CandidateCollection>;
+    collect(root: string, query: SearchQuery, budgets: SearchBudgets, index?: Index): Promise<CandidateCollection>;
 }
 export interface SearchBackendFallback {
     backend: SearchBackendKind;
@@ -62,4 +63,4 @@ export declare function searchBackendFor(kind: SearchBackendKind): SearchBackend
 /** Collect candidates from the requested backend. The `fts5` attempt is the
  *  only fallible step: on any throw the lexical backend answers and the caller
  *  receives the fallback reason so it can audit `search.backend_fallback`. */
-export declare function collectCandidates(root: string, query: SearchQuery, budgets: SearchBudgets, requested?: unknown): Promise<CollectedCandidates>;
+export declare function collectCandidates(root: string, query: SearchQuery, budgets: SearchBudgets, requested?: unknown, index?: Index): Promise<CollectedCandidates>;
