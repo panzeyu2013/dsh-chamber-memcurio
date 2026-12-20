@@ -9,8 +9,8 @@
  *    user/message; this bundle no longer registers a custom row), a
  *    disclosure row for the system-prompt guide (ui/guide-row.ts), toasts for
  *    injections and memory writes, and custom transcript rows for the seven
- *    native memory tools. The session-header indicator is kept unregistered
- *    (v1.7 product instruction).
+ *    native memory tools. The session header opens the read-only dashboard
+ *    for the workspace of the rendered conversation.
  *
  * Loader contract: this module is bundled into `lib/client.js` and registered
  * through `window.__ModuleLoader__.load({ id, factory })`; every runtime
@@ -44,6 +44,7 @@ import { WorkspacePolicyModel, createWorkspaceInventoryClient } from "./settings
 import { NS as SETTINGS_NS, en, zh, type SettingsKey } from "./settings/locales.js";
 import { mountStyles } from "./settings/styles.js";
 import "./ui/contracts.js";
+import { MemoryDashboardButton } from "./ui/dashboard.js";
 import { registerGuideRow, type GuideRegistrationHost } from "./ui/guide-row.js";
 import { NS as UI_NS, en as uiEn, zh as uiZh, type UiKey } from "./ui/locales.js";
 import { actionCategory, createMemoryUiStore, shouldAnnounceInjection, type MemoryUiEvent } from "./ui/model.js";
@@ -290,13 +291,21 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => () => toasts.dispose(), "memcurio: toasts");
 
-  // The session header carries NO memcurio surface (v1.7 product instruction,
-  // 2026-09-16): memory configuration and the ON/OFF control live in the
-  // Settings panel, and injection/write feedback stays transient (toasts).
-  // `client/ui/injection-indicator.ts` is kept — with its tests — as the
-  // status surface of the memory workbench (design §M0/M1). Re-registering it
-  // here is the six-line `conversation.session.header.utilities` entry that
-  // this comment replaced.
+  // DSH 0.3.0-rc.4 renders the session panel toggle at -10. The renderer
+  // supplies each conversation's own sessionId, including in split views.
+  ctx.slots.inject("conversation.session.header.utilities", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.session.header.utilities",
+        id: "memcurio-dashboard",
+        order: -11,
+        label: () => tUi("boardTitle"),
+        locale: UI_NS,
+        inject: () => ({ chamberBasePath }),
+      },
+      MemoryDashboardButton,
+    ),
+  );
 
   // The injected memory row is the HOST's context-injection row since DSH
   // 0.2.2-rc.2: the host projects every appended non-user `user/message` as a

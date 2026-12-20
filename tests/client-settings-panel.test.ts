@@ -207,7 +207,8 @@ describe("shipped browser bundle", () => {
     const probeSpec = navProbe;
 
     const headerEntries = registrations.filter((entry) => entry.name === "conversation.session.header.utilities");
-    expect(headerEntries).toHaveLength(0);
+    expect(headerEntries).toHaveLength(1);
+    expect(headerEntries[0]).toMatchObject({ id: "memcurio-dashboard", order: -11, locale: "memcurio.ui" });
 
     const Probe = probeSpec?.component;
     if (typeof Probe !== "function") throw new Error("the nav probe exposes no component");

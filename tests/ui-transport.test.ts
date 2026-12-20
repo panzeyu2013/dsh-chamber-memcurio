@@ -10,12 +10,18 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 
 import { Context } from "@deepseek-ai/cordis";
 
 import type { HostBridge } from "../src/plugin/bridge.js";
 import type { ProjectedDelta } from "../src/services/projector.js";
+import { buildDashboard } from "../src/services/dashboard.js";
+import { ensureLayout } from "../src/core/paths.js";
+import { writeWorkspaceText } from "../src/core/workspace.js";
 import { installUiTransport, UI_BASE_PATH, UI_BOOT_GLOBAL, type UiTransport } from "../src/plugin/ui-transport.js";
 
 import { waitFor } from "./support/async.js";
@@ -25,6 +31,7 @@ interface BridgeSinkLike {
 }
 
 interface Harness {
+  board: { root?: string; disableDuringRead?: boolean; disabled?: boolean };
   base: string;
   transport: UiTransport;
   bridge: { sink: BridgeSinkLike | undefined };
@@ -53,6 +60,7 @@ async function readSse(response: Response, until: (text: string) => boolean, tim
 }
 
 async function startHarness(): Promise<Harness> {
+  const board: Harness["board"] = {};
   const bridge = { sink: undefined as BridgeSinkLike | undefined };
   const fakeBridge = {
     async snapshot(root: string, sessionId?: string) {
@@ -102,8 +110,14 @@ async function startHarness(): Promise<Harness> {
   (ctx as unknown as { reflect: { provide(name: string, value: unknown): void } }).reflect.provide("webServer", webServer);
   const transport = installUiTransport(ctx, {
     bridge: fakeBridge as unknown as HostBridge,
-    resolveRoot: (sessionId) => (sessionId === undefined ? "/root/default" : sessionId === "s1" ? "/root/s1" : undefined),
-    isSessionDisabled: (sessionId) => sessionId === "disabled",
+    resolveRoot: (sessionId) => (sessionId === undefined ? "/root/default" : sessionId === "s1" && !board.disabled ? board.root ?? "/root/s1" : undefined),
+    isSessionDisabled: (sessionId) => sessionId === "disabled" || !!board.disabled,
+    dashboard: async (root, sessionId, request) => {
+      if (!board.root || root !== board.root) throw new Error("unexpected store");
+      const result = await buildDashboard(root, { sessionId, workspace: "/project", scope: "workspace", injectContext: false }, request);
+      if (board.disableDuringRead) board.disabled = true;
+      return result;
+    },
     listWorkspaces: async (sessionId) => ({
       at: "2026-10-31T00:00:00.000Z",
       scope: "workspace",
@@ -130,6 +144,7 @@ async function startHarness(): Promise<Harness> {
   const bootRows: unknown[] = [];
   (ctx as unknown as { emit(name: string, rows: unknown[]): void }).emit("webserver/index-inject", bootRows);
   return {
+    board,
     base: `http://127.0.0.1:${String(port)}`,
     transport,
     bridge,
@@ -168,6 +183,37 @@ const authorized = (path: string, init: RequestInit = {}): Promise<Response> =>
   });
 
 describe("memory transport route", () => {
+  test("dashboard requires a single authorized session, rechecking its workspace after the read", async () => {
+    const route = "/memcurio/dashboard";
+    expect((await fetch(`${harness.base}${route}?session=s1`)).status).toBe(403);
+    for (const query of ["", "?session=", "?session=s1&session=s2", "?session=s1&view=document&path=../index.sqlite",
+      "?session=s1&view=unknown", "?session=s1&view=search&q=x"]) {
+      expect((await authorized(route + query)).status).toBe(400);
+    }
+    expect(await (await authorized(route + "?session=other")).json()).toEqual({ error: "unknown-session" });
+    expect(await (await authorized(route + "?session=disabled")).json()).toEqual({ error: "memory-disabled" });
+    const root = mkdtempSync(join(tmpdir(), "board-http-"));
+    try {
+      harness.board.root = root;
+      ensureLayout(root);
+      writeWorkspaceText(root, "MEMORY.md", "workspace-scoped");
+      const response = await authorized(route + "?session=s1");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ sessionId: "s1", workspace: "/project", injectContext: false,
+        data: { kind: "document", content: "workspace-scoped" } });
+      const search = await authorized(route + "?session=s1&view=search", {
+        headers: { "x-memcurio-target": encodeURIComponent("workspace-scoped") },
+      });
+      expect(search.status).toBe(200);
+      expect(await search.text()).toContain("workspace-scoped");
+      harness.board.disableDuringRead = true;
+      const denied = await authorized(route + "?session=s1");
+      expect(denied.status).toBe(404);
+      expect(await denied.json()).toEqual({ error: "memory-disabled" });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test("serves an authenticated snapshot and rejects missing/wrong tokens", async () => {
     const response = await authorized("/memcurio/snapshot");
     expect(response.status).toBe(200);

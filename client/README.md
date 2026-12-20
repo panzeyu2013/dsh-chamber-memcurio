@@ -2,7 +2,7 @@
 
 The browser half ships from `client/entry.ts` as the `dsh.client` bundle
 (`lib/client.js`). It registers the `memcurio` Settings section, the memory
-visibility surfaces (injection/write toasts, the read-path guide row, one
+dashboard in the conversation header, visibility surfaces (injection/write toasts, the read-path guide row, one
 transcript row per native memory tool) and the same-origin transport client
 that folds host deltas.
 
@@ -48,9 +48,10 @@ runtime* constraints and the module map.
 | `ui/toast.ts` | Transient injection/write notifications. |
 | `ui/contracts.ts` | `declare module` augmentation for the slot map entries this plugin registers (header utilities, chat nodes, tool views). |
 | `ui/icons.ts` | Inline SVG marks (book mark, injection glyph) and the nav-row mask data URL; no icon package. |
-| `ui/locales.ts` | The `memcurio.ui` en/zh dictionary for the transcript rows and toasts. |
+| `ui/dashboard.tsx`, `ui/dashboard-content.tsx`, `ui/dashboard-client.ts`, `ui/dashboard-styles.ts` | Read-only [workspace dashboard](../docs/workspace-memory.md) in the session header. Reads are bound to the rendered session and refresh only while visible. |
+| `ui/locales.ts` | The `memcurio.ui` en/zh dictionary for the dashboard, transcript rows and toasts. |
 | `ui/styles.ts` | The `memcurio.ui` stylesheet string (indicator, popover, tool rows, toast) mounted by the entry. |
-| `ui/injection-indicator.ts` | Reserved workbench status surface — deliberately **not registered** (the session header carries no memcurio entry, docs/ui.md). |
+| `ui/injection-indicator.ts` | Reserved injection preview, currently unregistered. |
 
 The memory workbench (M0) is not built yet: see [docs/ui.md](../docs/ui.md) and
 [docs/todo.md](../docs/todo.md).

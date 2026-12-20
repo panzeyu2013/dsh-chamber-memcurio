@@ -27,6 +27,7 @@ import { captureHistory, hasVisibleInjection, MEMCURIO_MESSAGE_KIND } from "./se
 import { assertRoutePair, configField, guardConfigResolution, installMemcurioSettings, pinnedRoute, settingsView } from "./settings.js";
 import { searchBackendMode, subagentExtractionMode, writeApprovalMode } from "./settings.js";
 import { installUiTransport } from "./ui-transport.js";
+import { buildDashboard } from "../services/dashboard.js";
 import { NO_CWD_WORKSPACE, createWorkspaceGate } from "./workspace-policy.js";
 import { WorkspaceGateMeta } from "./workspace-gate-meta.js";
 import { buildWorkspaceInventory } from "./workspace-inventory.js";
@@ -1443,6 +1444,18 @@ export function apply(ctx, config = {}) {
         try {
             installUiTransport(ctx, {
                 bridge,
+                dashboard: (root, sessionId, request) => {
+                    const runtime = sessions.get(sessionId);
+                    const settings = live();
+                    return buildDashboard(root, {
+                        sessionId,
+                        workspace: bridge.workdirForSession(sessionId) ?? "",
+                        scope: root === resolve(baseRoot) ? "global" : "workspace",
+                        injectContext: settings.injectContext,
+                        injection: !runtime ? undefined : !runtime.staticInjected ? "absent" :
+                            (runtime.injectedFactEpoch ?? "") === factEpoch(root) ? "present" : "recheck",
+                    }, request, searchBackendMode(settings));
+                },
                 // Sessions resolve strictly (the transport 404s an unknown id);
                 // session-less reads (settings page) fall back to the latest store.
                 // A disabled runtime is never exposed through the browser data plane.

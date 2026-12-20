@@ -1,6 +1,7 @@
 # memcurio 记忆 UI 契约
 
-> 现行 UI 契约；未完成待办见 [todo.md](todo.md)，安装与发布见 [operations.md](operations.md)，行为契约见 [contract.md](contract.md)。
+> 已实现的会话入口见[工作区记忆看板](workspace-memory.md)。下文的全宽工作台、模拟器、时间线和跨库切换属于后续设计。另见[待办](todo.md)和[安装与发布](operations.md)。
+
 ## 背景与目标
 
 ### 目标
@@ -59,13 +60,13 @@ DSH Web（浏览器）
 
 **配置入口（host + client 双侧）**：设置契约（命名空间、volatile 字段、持久化目标、逐键生效语义）见 [settings.md](settings.md)。本文件只固定呈现面：client 侧注册 `settings.section` 槽位（`client/entry.ts` + `client/settings/*`，面板标签 "记忆/Memory"）；`root`（数据位置）属部署级、不进此面板表单；`hostBridge`（记忆界面数据面）**不是配置项**：桥恒开（默认常开、无必须关闭的用户场景）。浏览器面板经 `dsh.client` 声明 + `lib/client.js`（esbuild loader 产物，运行期 require = `react` + `react/jsx-runtime`，两者都是平台 seed）随包发布；渲染与槽位治理待 S0 实机确认。面板导航行由设置外壳投影 `settings.section` 账本生成，行图标归外壳（`SettingsRoot.navIcon` 按 id 映射，第三方 section 落到 General 齿轮，选项无 icon 字段）：memcurio 用一个渲染 null 的 `settings.action` 探针（外壳打开面板时必然渲染）给本行打 `data-memcurio-nav`，样式以书页 mask 绘制标记；该适配器只加/删一个属性、不插入或移动外壳节点，随 fiber 撤销。探针的 MutationObserver 观察**设置对话框**（nav 子树；shell 重建整段 nav 也能恢复标记），不再监听 document 的 click/keydown，也不再常驻观察 body；唯一的 body 观察是「座位先于对话框渲染」时的临时等待器，nav 一出现就断开并交接受限观察器。上游提供 section icon 能力后删除。
 
-**记忆面入口**：标题栏单按钮唤起记忆界面（下述，工作台 M0 落地后启用）。当前会话头部没有任何 memcurio 图标：配置与开关只在 Settings 面板，反馈只经宿主上下文注入行、Toast 与工具行。
+**工作区记忆看板**位于会话主栏右侧工具区。书页按钮注册到 `conversation.session.header.utilities`，顺序为 -11，排在 DSH 0.3.0-rc.4 的 `session-panel`（-10）左侧。左侧导航保持不变。
 
-主界面只放**一个标题栏按钮**（当前 workspace 的"记忆"入口）；点击唤起**记忆界面**，其余全部内容都在该界面内部承载——DSH 主界面不增加任何其他 memcurio 界面或入口。
+看板按当前会话展示「记忆」「来源」「运行状态」。只读浏览不增加使用计数，配置与开关仍在设置页。顶部状态文字可直达运行状态，区分上下文注入设置与当前窗口的实际注入记录。
 
-**记忆开关与配置（只在 Settings）**：记忆注入 ON/OFF 只在 Settings 面板的「立即生效」区（官方 Switch 几何：36×20、16px thumb、`role="switch"` + `aria-checked` + `aria-labelledby/aria-describedby`），写 `injectContext`（单字段、乐观更新、单字段 pending、成功 5s 撤销、失败回滚并就近报错；不冻结其他字段）。面板采用**双提交域**：「立即生效」区只放开关；「配置 · 保存后生效」区放预算/范围/记忆处理模型/注册工具，由 `SettingsFormModel` 暂存，footer 一个 Save（+ Discard），逐字段「已修改 + 恢复默认」，一次原子 `mutate` 并带 baseline revision，失败/冲突保留草稿。路由是二选一：继承默认（文案随部署 base 显示为「跟随当前会话」或「使用部署默认」）或「固定模型」，固定时 provider/model 两个可见输入成对必填；注册工具用 checkbox +「重启后生效」tag（它需要重启，不用 switch）。高级区默认折叠，标题显示已修改/未保存/需修正计数；区内是三组 radio：writeApproval（off/once-per-window/always）、subagentExtraction（keep/skip）与 searchBackend（lexical/fts5），与预算/范围/模型/工具同属一次原子 Save。状态用带文字的 chip（注入开启/关闭、保存中、保存失败、只读、不可用），不再只靠颜色；错误在字段下并带 `aria-describedby`，footer 汇总保存失败/未保存/已保存。预算 hint 区分 composition base 与对应记忆存储的 `config.json` 回退（「留空时使用对应记忆存储的配置（内置 2,500）」），不写死为全局默认。批量按钮是「恢复配置默认」，覆盖表单域 8 个设置键（预算、范围、provider、model、工具，以及高级区的 writeApproval/subagentExtraction/searchBackend；按草稿字段计 7 项——provider/model 成对；不含注入开关）；隐藏的 storeRetentionDays/storeTrashDays 通过 `hiddenOverridden` 提示但不在此路径。会话头部**不承载任何 memcurio 面**；注入预览/未读点保留在 `client/ui/injection-indicator.ts`（**有意不注册**，留给工作台 M0/M1）。样式词汇对齐官方 SettingsForm（label 13/500 + 右侧徽标、全宽 34px 输入、hint/error 在字段下、footer Save），只读态用 disabled，成功/失败都有可见文字；关闭态仍是独立状态。（实现细节：invalid 时 Save 仍可点，只展开高级并聚焦首错、不写入；离开页面丢弃未保存草稿有可见提示（在途 Save 允许结算，失败保留草稿/错误）；开关文字可点击；冲突后 Save 以最新 revision 重试。写入、栅栏与「已修改」判定见 [settings.md](settings.md)。）**Workspaces 区块（按工作区开关）**：在「立即生效」区、注入开关之后渲染；默认行写 defaultWorkspaceEnabled，逐工作区 switch 写 workspaceOverrides 叶子（canonical 路径或 no-cwd，`{ enabled: boolean }`）。开启永远写显式 `true`（fence/no-cwd 只能被显式 true 重开）；关闭时仅当关闭即当前默认才省略写。行显示 path、On/Off、Set here/Default、Has memories/No memories yet、Current、Path missing/No working directory；fenced 行另给「曾被显式关闭，需显式开启」提示；scope:global 与 no-cwd 有区块级警告。pending/error/undo 是区块级单值（10s undo），同一时刻只允许一个写；所有写入共用控制器级单写闸，任一写在途时 Save/开关/撤销一起禁用，成功后 rebase 暂存表单 fence。列表来自 GET /memcurio/workspaces（仅元数据，不读记忆正文）；加载失败在区块内报错并给重试，其余设置照常；没有 boot token 时区块显示 unavailable。显式 off 行标注「Kept: explicit off protects this workspace's store from automatic reclamation」；默认 off 行不承诺防回收。
+**记忆开关与配置（只在 Settings）**：记忆注入 ON/OFF 只在 Settings 面板的「立即生效」区（官方 Switch 几何：36×20、16px thumb、`role="switch"` + `aria-checked` + `aria-labelledby/aria-describedby`），写 `injectContext`（单字段、乐观更新、单字段 pending、成功 5s 撤销、失败回滚并就近报错；不冻结其他字段）。面板采用**双提交域**：「立即生效」区只放开关；「配置 · 保存后生效」区放预算/范围/记忆处理模型/注册工具，由 `SettingsFormModel` 暂存，footer 一个 Save（+ Discard），逐字段「已修改 + 恢复默认」，一次原子 `mutate` 并带 baseline revision，失败/冲突保留草稿。路由是二选一：继承默认（文案随部署 base 显示为「跟随当前会话」或「使用部署默认」）或「固定模型」，固定时 provider/model 两个可见输入成对必填；注册工具用 checkbox +「重启后生效」tag（它需要重启，不用 switch）。高级区默认折叠，标题显示已修改/未保存/需修正计数；区内是三组 radio：writeApproval（off/once-per-window/always）、subagentExtraction（keep/skip）与 searchBackend（lexical/fts5），与预算/范围/模型/工具同属一次原子 Save。状态用带文字的 chip（注入开启/关闭、保存中、保存失败、只读、不可用），不再只靠颜色；错误在字段下并带 `aria-describedby`，footer 汇总保存失败/未保存/已保存。预算 hint 区分 composition base 与对应记忆存储的 `config.json` 回退（「留空时使用对应记忆存储的配置（内置 2,500）」），不写死为全局默认。批量按钮是「恢复配置默认」，覆盖表单域 8 个设置键（预算、范围、provider、model、工具，以及高级区的 writeApproval/subagentExtraction/searchBackend；按草稿字段计 7 项——provider/model 成对；不含注入开关）；隐藏的 storeRetentionDays/storeTrashDays 通过 `hiddenOverridden` 提示但不在此路径。旧的 `client/ui/injection-indicator.ts` 仍未注册。会话头部由只读看板提供记忆入口。样式词汇对齐官方 SettingsForm（label 13/500 + 右侧徽标、全宽 34px 输入、hint/error 在字段下、footer Save），只读态用 disabled，成功/失败都有可见文字；关闭态仍是独立状态。（实现细节：invalid 时 Save 仍可点，只展开高级并聚焦首错、不写入；离开页面丢弃未保存草稿有可见提示（在途 Save 允许结算，失败保留草稿/错误）；开关文字可点击；冲突后 Save 以最新 revision 重试。写入、栅栏与「已修改」判定见 [settings.md](settings.md)。）**Workspaces 区块（按工作区开关）**：在「立即生效」区、注入开关之后渲染；默认行写 defaultWorkspaceEnabled，逐工作区 switch 写 workspaceOverrides 叶子（canonical 路径或 no-cwd，`{ enabled: boolean }`）。开启永远写显式 `true`（fence/no-cwd 只能被显式 true 重开）；关闭时仅当关闭即当前默认才省略写。行显示 path、On/Off、Set here/Default、Has memories/No memories yet、Current、Path missing/No working directory；fenced 行另给「曾被显式关闭，需显式开启」提示；scope:global 与 no-cwd 有区块级警告。pending/error/undo 是区块级单值（10s undo），同一时刻只允许一个写；所有写入共用控制器级单写闸，任一写在途时 Save/开关/撤销一起禁用，成功后 rebase 暂存表单 fence。列表来自 GET /memcurio/workspaces（仅元数据，不读记忆正文）；加载失败在区块内报错并给重试，其余设置照常；没有 boot token 时区块显示 unavailable。显式 off 行标注「Kept: explicit off protects this workspace's store from automatic reclamation」；默认 off 行不承诺防回收。
 
-候选槽位为 **`conversation.session.header.actions`**（「标题相邻会话操作」，ui-conversation 声明）或全宽 `conversation.view` tab；`settings.section` 仅适合设置页。`/memory` 回退存疑：rc.2 仍无已验证的「客户端命令唤起 UI」机制（命令在 agent 侧执行）——回退路径待 S0 实测后修订（可能为 conversation.view tab 或设置页直达）。
+会话 ID 由槽位渲染器提供。切换会话时卸载旧看板并取消请求，不回退到最近一次访问的记忆库。Chamber 从当前实例的启动页读取令牌，令牌失效可重读一次。
 
 ---
 
@@ -161,7 +162,7 @@ DSH Web（浏览器）
 
 ## 客户端 UI 设计（信息架构与交互）
 
-### 工作台布局（全宽视图）
+### 后续工作台设计（全宽视图）
 
 ```
 ┌ 标题栏：[当前 workspace 徽标][注入面|持久面|状态面 tabs] [打开文件根] [收藏 ⭐ 筛选] ┐
@@ -206,13 +207,13 @@ DSH Web（浏览器）
 
 ### 入口与回退
 
-- 标题栏**唯一**按钮唤起记忆界面；界面内部以 Tab 承载：总览 / 注入面 / 持久面 / 状态面 / 时间线 / 设置（含数据根展示与作用域徽标）；
-- 首选槽位 `conversation.session.header.actions`（rc.2 声明级实证；运行时治理待 S0 浏览器探针）；备选 `conversation.view` 全宽 tab；
+- 当前入口为会话主栏的书页按钮，打开只读看板。
+- 全宽工作台的时间线、模拟与其他扩展视图仍在规划中。
 - 原 `/memory` 斜杠回退因"客户端唤起命令"机制未获实证而**降级为开放项**（S0 门禁），不再作为已接受的默认回退。
 
 ---
 
-## 实时性设计（M0 即推送）
+## 工作台推送设计与已实现的通知传输
 
 ### 通道
 
@@ -252,9 +253,11 @@ node 半侧（`src/plugin/bridge.ts` + `src/services/snapshot.ts`；恒开，无
 
 ### 传输与记忆可见性
 
+- **按需看板**使用 `GET /memcurio/dashboard?session=<id>&view=<view>&start=<offset>`。会话 ID 必填，读取前后检查记忆库与启用状态。搜索词或来源相对路径用百分号编码后放在 `x-memcurio-target` 请求头中，避免出现在 URL。视图包括 `handbook`、`summary`、`search`、`sources`、`notes`、`document`、`status`。浏览器只在看板展开且页面可见时刷新，间隔约 15 秒。此路由复用同源令牌校验和记忆可见性检查，只允许读取手册、摘要、已选回顾和可见的待整合记住笔记。恢复期间隐藏正文。见[服务端](../src/services/dashboard.ts)和[浏览器组件](../client/ui/dashboard.tsx)。
+
 - **host 传输**（`src/plugin/ui-transport.ts`）：在 `ctx.webServer` 上用 prefix 路由 `/memcurio` 注册 `GET /snapshot?session=<id>`（WorkbenchSnapshot JSON）、`GET /workspaces?session=<id>`（元数据 inventory）与 `GET /events?session=<id>`（SSE：`id:` = 状态版本、`data: { seq, deltas }`、`: ping` 心跳；按订阅的 session 过滤带 sessionId 的 delta）。路由/sink/心跳由 inject 回调的 fiber 持有（webServer 更换会重注册）。**自带守卫**（宿主自 0.2.3-alpha.2 起把 `WebRoute.auth` 缺省为 `required`，会在插件 handler 之前回 401/503；本路由显式注册 `auth: "anonymous"`，旧宿主忽略该字段）：仅 GET；对端必须 loopback；`Host` 必须是 loopback 主机名（防 DNS rebinding，仅比对 Origin 不成立）；`Origin` 存在时必须等于 `Host`；`Sec-Fetch-Site` 非 same-origin/none 拒绝；**每进程随机 token 必填**，经 `webserver/index-inject` 的 `globalThis.__MEMCURIO_UI__` 下发，常数时间比较，无 token 的页面不请求、UI 置 offline（宁可不显示也不泄露）；**chamber 桌面壳**是“一个文档承载 N 个实例”的页面（`ctx.chamberBasePath`，如 `/api/i/<sourceId>`），实例的 index 注入不进入该文档：设置 inventory 给主机路由加该前缀，并经 `<base>/` 取实例自己的 index 解析同一条注入行拿 token（chamber entry 不读页面全局，避免跨 entry 串号；按 entry 缓存一次，403 失效后重读；index 无该行 → 面板置 `unavailable`，读取本身失败 → 面板置可重试的 `error`，绝不空转 401），原生 dsh 页面仍走页面全局；**live transport 仍只读页面全局，chamber 页尚无 token 时不创建，转移到逐 entry boot payload 是 todo 项**；不写任何 CORS 头、`Cache-Control: no-store`；SSE 并发上限 8、每流 4MB 背压上限、socket/req close 与心跳存活检查回收槽位。端点恒挂载（无 hostBridge 开关，也没有 403 分支）；无 web server 的 profile 保持 host-only。
 - **client 传输**（`client/ui/transport.ts`）：同源 fetch snapshot + SSE 流读取（`text/event-stream` 分帧、`data:` JSON、坏帧丢弃），流断开自动降级为 1–3s 轮询并周期性重试 SSE；模式上报驱动“实时性降级”角标。当前会话取自 `uiSession` 的 session scope 适配器主绑定（`adapter.current.key`，0.1.7 的会话选择真源；`ctx.sessions` 的 list 状态在 0.1.7 已无 `current` 字段），选择变化即 rebind 传输。
-- **G5 注入可见**：每次内容变化的注入经 Toast 提示（重复注入不提示）；注入预览（静态上下文 / read 指引 / 预算条）与未读写入圆点由 `client/ui/injection-indicator.ts` 承载但**不在会话头部注册**（顶部栏无 memcurio 图标），待工作台（M0/M1）提供状态面。注入 ON/OFF 由 Settings 面板承载（同一 `injectContext` 字段）。注入消息本身在会话转录里的行由**宿主**承载：DSH 0.2.2-rc.2 起 `isVisibleChatNode` 不再过滤普通 `context` 节点，宿主把追加的非 user `user/message` 渲染为「上下文注入 / Context injection」折叠行，标题取宿主文案、生产者标签取 durable source kind（`memcurio`）、正文为模型可见文本。插件不再注册自定义 `memcurio-injection` 行（同一事件注册两套节点会渲染两行）。system prompt 里的指南由 `client/ui/guide-row.ts` 承载：从 `system/message` 事件提取 `## memory` 段落（契约版：决策边界/诚实性/条件引用/显式写入门槛/用户优先序；检索机制在工具 description 里），注册为 `conversation.chat.node` keyed `memcurio-guide-injected` 的「记忆指南 / Memory guide」行（详情为字符数与工具数）；store 无摘要时指南段落不存在，该行整行不出现（与模型可见面一致）。
+- **G5 注入可见**：每次内容变化的注入经 Toast 提示（重复注入不提示）；运行状态显示当前窗口的摘要注入情况，注入后的实际内容可在会话转录中查看。注入 ON/OFF 由 Settings 面板承载（同一 `injectContext` 字段）。注入消息本身在会话转录里的行由**宿主**承载：DSH 0.2.2-rc.2 起 `isVisibleChatNode` 不再过滤普通 `context` 节点，宿主把追加的非 user `user/message` 渲染为「上下文注入 / Context injection」折叠行，标题取宿主文案、生产者标签取 durable source kind（`memcurio`）、正文为模型可见文本。插件不再注册自定义 `memcurio-injection` 行（同一事件注册两套节点会渲染两行）。system prompt 里的指南由 `client/ui/guide-row.ts` 承载：从 `system/message` 事件提取 `## memory` 段落（契约版：决策边界/诚实性/条件引用/显式写入门槛/用户优先序；检索机制在工具 description 里），注册为 `conversation.chat.node` keyed `memcurio-guide-injected` 的「记忆指南 / Memory guide」行（详情为字符数与工具数）；store 无摘要时指南段落不存在，该行整行不出现（与模型可见面一致）。
 - **G6 写入可见**：写路径 receipt delta → 状态面最近写入列表 + 未读计数 + Toast（note/extract/consolidate/prune/purge 各自措辞）；`memory_remember` 等 7 个原生工具注册 keyed `tool.call.toolview` 行：book 主标记 leading（所有状态统一；终态只改变标记颜色 error/warning，不再替换成状态点）、参数摘要、可展开参数/结果。
 - **图标**：主标记 = 第一版候选的 book（书＋书签丝带）内联 SVG（24 单位、stroke 2、round、`currentColor`、14px，沿用 dsh-chamber-mcp 约定）；注入事件 = 平台 `IconContextInjectionOutline16` 路径内联（零图标包依赖，bundle 运行期只 require 平台 seed 的 `react` + `react/jsx-runtime`）：注入 Toast 继续用它，宿主上下文行使用平台图标；书页 mark 用于工具行与设置导航。
 - 开放项见 [todo.md](todo.md)。

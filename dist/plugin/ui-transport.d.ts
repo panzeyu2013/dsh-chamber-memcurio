@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import type { ProjectedDelta } from "../services/projector.js";
+import { type Dashboard, type DashboardQuery } from "../services/dashboard.js";
 import type { HostBridge } from "./bridge.js";
 import type { WorkspaceInventory } from "./workspace-inventory.js";
 /** Route prefix the browser half calls; duplicated in `client/ui/wire.ts`. */
@@ -11,6 +12,7 @@ export interface UiTransportOptions {
     bridge: HostBridge;
     /** Session id → store root (bridge registry); undefined = default root. */
     resolveRoot: (sessionId: string | undefined) => string | undefined;
+    dashboard?: (root: string, sessionId: string, request: DashboardQuery) => Promise<Dashboard>;
     /** Metadata-only workspace inventory for the Settings panel. Optional:
      *  compositions without it simply 404 the route. */
     listWorkspaces?: (sessionId?: string) => WorkspaceInventory | Promise<WorkspaceInventory>;

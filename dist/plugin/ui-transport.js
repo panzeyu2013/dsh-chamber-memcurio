@@ -48,6 +48,7 @@
  * spike gate G3 stays as the record of the check.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { dashboardQuery } from "../services/dashboard.js";
 /** Route prefix the browser half calls; duplicated in `client/ui/wire.ts`. */
 export const UI_BASE_PATH = "/memcurio";
 /** Boot-payload global carrying `{ basePath, token }` (client reads it). */
@@ -332,6 +333,24 @@ export function installUiTransport(ctx, options) {
                 return;
             }
             const sub = url.pathname === UI_BASE_PATH ? "/" : url.pathname.slice(UI_BASE_PATH.length);
+            if (sub === "/dashboard" && options.dashboard) {
+                const { sessionId } = parseSessionParam(url);
+                const request = dashboardQuery(url.searchParams, req.headers["x-memcurio-target"]);
+                if (!sessionId || !request || url.searchParams.getAll("session").length !== 1) {
+                    sendJson(res, 400, { error: "invalid-dashboard-request" });
+                    return;
+                }
+                // The panel belongs to ONE session. Never borrow the most recently
+                // opened store, including when policy changes during an async read.
+                const root = options.resolveRoot(sessionId);
+                const snapshot = root && await options.dashboard(root, sessionId, request);
+                if (!snapshot || options.resolveRoot(sessionId) !== root) {
+                    sendJson(res, 404, { error: options.isSessionDisabled?.(sessionId) ? "memory-disabled" : "unknown-session" });
+                    return;
+                }
+                sendJson(res, 200, snapshot);
+                return;
+            }
             if (sub === "/snapshot") {
                 await handleSnapshot(res, url);
                 return;

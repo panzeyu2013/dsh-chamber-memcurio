@@ -53,6 +53,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
 import type { ProjectedDelta } from "../services/projector.js";
+import { dashboardQuery, type Dashboard, type DashboardQuery } from "../services/dashboard.js";
 import type { HostBridge } from "./bridge.js";
 import type { WorkspaceInventory } from "./workspace-inventory.js";
 
@@ -78,6 +79,7 @@ export interface UiTransportOptions {
   bridge: HostBridge;
   /** Session id → store root (bridge registry); undefined = default root. */
   resolveRoot: (sessionId: string | undefined) => string | undefined;
+  dashboard?: (root: string, sessionId: string, request: DashboardQuery) => Promise<Dashboard>;
   /** Metadata-only workspace inventory for the Settings panel. Optional:
    *  compositions without it simply 404 the route. */
   listWorkspaces?: (sessionId?: string) => WorkspaceInventory | Promise<WorkspaceInventory>;
@@ -398,6 +400,24 @@ export function installUiTransport(ctx: Context, options: UiTransportOptions): U
         return;
       }
       const sub = url.pathname === UI_BASE_PATH ? "/" : url.pathname.slice(UI_BASE_PATH.length);
+      if (sub === "/dashboard" && options.dashboard) {
+        const { sessionId } = parseSessionParam(url);
+        const request = dashboardQuery(url.searchParams, req.headers["x-memcurio-target"]);
+        if (!sessionId || !request || url.searchParams.getAll("session").length !== 1) {
+          sendJson(res, 400, { error: "invalid-dashboard-request" });
+          return;
+        }
+        // The panel belongs to ONE session. Never borrow the most recently
+        // opened store, including when policy changes during an async read.
+        const root = options.resolveRoot(sessionId);
+        const snapshot = root && await options.dashboard(root, sessionId, request);
+        if (!snapshot || options.resolveRoot(sessionId) !== root) {
+          sendJson(res, 404, { error: options.isSessionDisabled?.(sessionId) ? "memory-disabled" : "unknown-session" });
+          return;
+        }
+        sendJson(res, 200, snapshot);
+        return;
+      }
       if (sub === "/snapshot") {
         await handleSnapshot(res, url);
         return;

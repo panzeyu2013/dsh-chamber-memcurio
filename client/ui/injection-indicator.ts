@@ -2,9 +2,8 @@
  * Session-header memory indicator (G5) — the visible answer to "what memory
  * is the model thinking with right now".
  *
- * RESERVED and deliberately NOT registered: the session header carries no
- * memcurio surface (v1.7 product instruction — see client/entry.ts and
- * docs/ui.md). The glyph is the platform context-injection mark and the badge
+ * Reserved for an injection-specific view. The conversation header uses
+ * dashboard.tsx. The glyph is the platform context-injection mark and the badge
  * is the unread write-receipt count. The popover carries the injection switch
  * (the same injectContext setting the Settings panel owns), the injection
  * preview (static text, read guide, budget) plus the recent memory-write

@@ -13,9 +13,12 @@
  *
  * @module
  */
+import { DASHBOARD_CSS } from "./dashboard-styles.js";
+
 const STYLE_ID = "memcurio-ui-css";
 
 const CSS = `
+${DASHBOARD_CSS}
 .memcurio-indicator { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; cursor: pointer; }
 .memcurio-indicator:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .memcurio-indicator:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
