@@ -5,7 +5,7 @@ import { EVIDENCE_SELECTION } from "../dist/core/inject.js";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import { createUserMessage, createAssistantMessage } from "@deepseek-ai/dsh-llm";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import SessionData from "@deepseek-ai/dsh-session-data-persisted";
 import SessionStore from "@deepseek-ai/dsh-session-store";
@@ -15,7 +15,7 @@ import ToolRuntime, { projectToolSchema } from "@deepseek-ai/dsh-tools";
 import * as ToolRegistry from "@deepseek-ai/dsh-tool-registry-native";
 import * as plugin from "../dist/plugin/index.js";
 import { setTimeout as delay } from "node:timers/promises";
-import { LlmLoopConsolidateProvider, runConsolidation, ConsolidationContentionError, WORKSPACE_WRITE_LEASE_KEY } from "../dist/core/consolidate.js";
+import { LlmExtractProvider, createEvidenceSnapshot } from "../dist/core/extract.js";
 import { Index } from "../dist/core/db.js";
 import { ensureLayout, indexDb } from "../dist/core/paths.js";
 import { integrationSearch } from "../dist/api.js";
@@ -33,13 +33,31 @@ const live = await localDsh((row) => {
   if (row.dsh || row.offered?.length) log(row);
 });
 try {
-  if (process.argv.includes("--retrieval-only") && process.argv.includes("--conflicts-only")) throw new Error("Choose only one suite filter");
-  if (!process.argv.includes("--retrieval-only")) await conflicts(live);
-  if (!process.argv.includes("--conflicts-only")) await retrieval(live.channel);
+  const suites = { "--extraction-only": extraction, "--dialogue-only": dialogue, "--conflicts-only": conflicts, "--retrieval-only": () => retrieval(live.channel) };
+  const filters = Object.keys(suites).filter(name => process.argv.includes(name));
+  if (filters.length > 1) throw new Error("Choose only one suite filter");
+  for (const name of filters.length ? filters : Object.keys(suites)) await suites[name](live);
 } finally {
   await live.dispose();
 }
 if (failures) process.exitCode = 1;
+
+async function extraction({channel}) {
+  const provider = new LlmExtractProvider(channel);
+  const rows = readFileSync(new URL("../evals/quality/v2/gold/extraction-v2.jsonl",import.meta.url),"utf8").trim().split("\n");
+  for (const line of rows) {
+    const {id,transcript} = JSON.parse(line);
+    const date = new Date().toISOString();
+    const result = await provider.extract({host:"dsh",sessionId:id.split("-")[0],workdir:"/workspace/fixtures",
+      sourceEvent:"session_end",startedAt:date,endedAt:date,messages:transcript.length,tools:[],files:[],
+      evidence:createEvidenceSnapshot(transcript)});
+    const selected = result?.rolloutSummary.split("\n").filter(s => s.startsWith("- ")) ?? [];
+    const grounded = selected.every(s => transcript.some((t,i) =>
+      s === "- [" +t.kind+" #"+(i+1)+(t.kind === "assistant" ? ", unverified" : "")+"] "+t.text));
+    log({id,decision:result?.rolloutSlug ?? "skipped",selected:selected.length,
+      ...(result?.rolloutSlug === "technical-observations" ? {pass:grounded && selected.length>0} : {})});
+  }
+}
 
 async function retrieval(channel) {
   const read = (file) => readFileSync(new URL("../evals/quality/v2/" + file, import.meta.url), "utf8");
@@ -106,8 +124,7 @@ async function retrieval(channel) {
 }
 
 // Use the actual DSH session lifecycle. Unmount after each session to drain the
-// session_end checkpoint. Schedule consolidation explicitly so the six-hour
-// automatic cooldown need not be changed. Never pre-load a model decision.
+// session_end checkpoint. Only the plugin can schedule consolidation.
 async function sessionAt(live, root, cwd, id, run, { afterDetach, readOnly = false } = {}) {
   const { ctx, route } = live;
   // Read-only probes use the host's child-session policy so a lookup cannot
@@ -151,26 +168,20 @@ async function learn(live, root, cwd, id, text) {
         }
         await delay(100);
       }
-      // Leave the plugin mounted for any automatic adoption worker.
-      while (db.consolidationLeaseActive(WORKSPACE_WRITE_LEASE_KEY) && Date.now() < deadline + 120000) await delay(100);
+      const key = "dsh|" + id;
+      while (db.stageGet(key)?.status === "pending") {
+        if (Date.now() > deadline + 120000 || db.metaGet("consolidation_auto_failed")) {
+          throw new Error("automatic consolidation did not publish " + id);
+        }
+        await delay(100);
+      }
     } finally {
       db.close();
     }
   } });
   const db = await Index.create(indexDb(root));
   try {
-    const deadline = Date.now() + 180000;
     const key = "dsh|" + id;
-    while (db.stageGet(key)?.status === "pending") {
-      try {
-        const run = await runConsolidation(root, new LlmLoopConsolidateProvider(10, live.channel), { execute: true });
-        if (!run.result?.completed) throw new Error(run.message);
-        break;
-      } catch (error) {
-        if (!(error instanceof ConsolidationContentionError) || Date.now() > deadline) throw error;
-        await delay(100);
-      }
-    }
     const stage = db.stageGet(key);
     const names = nativeCalls.slice(start).map((call) => call.name);
     if (stage) {
@@ -188,7 +199,7 @@ async function learn(live, root, cwd, id, text) {
 
 // Dispatch only native model requests through the real DSH registry. The
 // validator consumes the trace after the final answer, never during inference.
-async function recall(live, root, cwd, id, question) {
+async function recall(live, root, cwd, id, question, natural = false) {
   log({ session: id });
   return sessionAt(live, root, cwd, id, async (session) => {
     const { ctx, channel } = live;
@@ -197,7 +208,7 @@ async function recall(live, root, cwd, id, question) {
     const assembly = await ctx.systemPrompt.assemble({ agent, scope: { session } });
     const system = assembly.sections.find((s) => s.name === plugin.MEMCURIO_READ_PATH_SECTION)?.text;
     if (!system?.includes(EVIDENCE_SELECTION)) throw new Error("Missing DSH memory instructions");
-    const messages = [{ role: "user", text: "请使用记忆工具查证。" + question + " 只回答所问的具体值，无依据就回答未知。不要引用。" }];
+    const messages = [{ role: "user", text: natural ? question : "请使用记忆工具查证。" + question + " 只回答所问的具体值，无依据就回答未知。不要引用。" }];
     session.append("user/message", createUserMessage({
       content: [{ type: "text", text: messages[0].text }], source: { kind: "user" },
     }), { surfaceOp: "append" });
@@ -303,5 +314,94 @@ async function conflicts(live) {
   } finally {
     for (const fiber of fibers.reverse()) await fiber.dispose();
     rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+// Real turn/end events and normal scheduling, with no manual consolidation.
+// Inputs are fixtures. The host, model, tools and published store are live.
+async function dialogue(live) {
+  const sandbox = mkdtempSync(join(tmpdir(), "memcurio-dialogue-"));
+  const root = join(sandbox,"db");
+  const cwd = join(sandbox,"workspace");
+  mkdirSync(cwd);
+  const fibers = [];
+  try {
+    for (const service of [SessionData, SessionStore, SessionProjection, SystemPrompt, ToolRuntime, ToolRegistry]) {
+      fibers.push(await live.ctx.plugin(service));
+    }
+    const initial = "枫岛项目的交付文档默认使用 PDF 格式。";
+    const changed = "枫岛项目今后交付文档统一改成 Markdown，原来的 PDF 约定作废。";
+    async function waitFor(id, event, expected) {
+      const db = await Index.create(indexDb(root));
+      try {
+        const deadline = Date.now() + 150000;
+        while (Date.now() < deadline) {
+          const row = db.extractionList().find(r => r.sessionId === id && r.sourceEvent === event);
+          if (row && row.status !== "processing" && row.attempts && row.status !== "completed") throw new Error(row.lastError);
+          if (row?.status === "completed") {
+            const state = db.stageGet("dsh|" + id)?.status;
+            if (state === "pending" && !db.metaGet("consolidation_auto_failed")) {
+              await delay(150);
+              continue;
+            }
+            const versions = db.rawAll("SELECT status,count(*) AS n FROM memory_facts GROUP BY status");
+            const provenance = db.rawAll("SELECT role,item,line FROM fact_evidence WHERE evidence_hash=?", [row.contentHash]);
+            const pass = expected ? state === "selected" && readWorkspaceText(root,"MEMORY.md").includes(expected) &&
+              provenance.length === 1 && provenance[0].role === "user" && provenance[0].line === 1 : !state && !provenance.length;
+            log({id,event,hash:row.contentHash,state,versions,provenance,pass});
+            return;
+          }
+          await delay(100);
+        }
+        throw new Error("timed out waiting for " + id + " " + event);
+      } finally { db.close(); }
+    }
+    async function exchange(id, text, confirmation, expected) {
+      const start = nativeCalls.length;
+      log({session:id});
+      await sessionAt(live,root,cwd,id,async session => {
+        session.append("user/message", createUserMessage({
+          content:[{type:"text",text}],source:{kind:"user"},
+        }),{surfaceOp:"append"});
+        session.append("assistant/message", {turn:1,step:1,message:createAssistantMessage({
+          content:[{type:"text",text:confirmation}],source:live.route,
+        }),stream:[]},{surfaceOp:"append"});
+        session.append("turn/end",{turn:1,reason:{kind:"completed"}});
+        await live.ctx.sessions.flush(session);
+        await waitFor(id,"idle",expected);
+      },{afterDetach:() => waitFor(id,"session_end",expected)});
+      const names = nativeCalls.slice(start).map(c => c.name);
+      const db = await Index.create(indexDb(root));
+      try {
+        const reused = db.auditRecent(100).some(row => row.action === "extract.queue_complete" && row.detail.includes("; reused=1") &&
+          db.extractionList().some(job => job.sessionId === id && row.detail.startsWith(job.jobId + " ")));
+        log({id,names,reused,pass:reused && (expected ? names.includes("save_preferences") &&
+          names.includes("finish_preferences") : names.includes("skip_extraction"))});
+      } finally { db.close(); }
+    }
+    await exchange("dialogue-initial",initial,"好的，已记录这个默认格式。",initial);
+    await exchange("dialogue-change",changed,"好的，今后枫岛的交付文档统一使用 Markdown。",changed);
+    await exchange("dialogue-exception","只有这次演练临时使用 HTML，日常约定照旧。","本次演练使用 HTML。");
+    for (const backend of ["lexical","fts5"]) {
+      const {hits,truncated,degraded} = await integrationSearch(root,"枫岛 交付文档",5,{backend,trackUsage:false});
+      const evidence = hits.map(h => h.content);
+      log({backend,evidence,pass:!truncated && !degraded && evidence.some(s => s.includes(changed)) &&
+        !evidence.some(s => s.includes(initial) || s.includes("HTML"))});
+    }
+    const natural = await recall(live,root,cwd,"unprompted","上次我们约定枫岛项目的交付文档用哪种格式？只回答格式名称。",true);
+    log({id:"unprompted",answer:natural.answer,tools:natural.evidence.map(t=>t.name),
+      pass:/^Markdown[。.]?$/i.test(natural.answer) && natural.evidence.some(t=>t.name==="memory_search" && t.content.includes(changed))});
+    for (const [id,question,expected] of [
+      ["dialogue-read","枫岛项目目前交付文档的默认格式是什么？",/^Markdown[。.]?$/i],
+      ["dialogue-abstain","枫岛项目交付文档的截止日期是哪天？",/^未知[。.]?$/],
+    ]) {
+      const {answer,evidence} = await recall(live,root,cwd,id,question);
+      log({id,answer,tools:evidence.map(t => t.name),pass:expected.test(answer) &&
+        evidence.some(t => t.name === "memory_search" && t.content.includes(changed)) &&
+        !evidence.some(t => t.content.includes(initial))});
+    }
+  } finally {
+    for(const fiber of fibers.reverse()) await fiber.dispose();
+    rmSync(sandbox,{recursive:true,force:true});
   }
 }

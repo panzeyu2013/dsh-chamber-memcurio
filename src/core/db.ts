@@ -1,3 +1,5 @@
+import { FACT_SCHEMA, backfillFacts, carryPreferences, stageFacts } from "./facts.js";
+import { RECEIPT_SCHEMA } from "./checkpoints.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import { dirname, relative } from "node:path";
@@ -505,8 +507,12 @@ export class Index {
       runWithSqliteBusyRetry(() => {
         driver.exec(BASE);
         migrate(driver, path);
+        driver.exec(RECEIPT_SCHEMA);
+        driver.exec(FACT_SCHEMA);
       });
-      return new Index(driver, path);
+      const index = new Index(driver, path);
+      backfillFacts(index, dirname(path));
+      return index;
     } catch (err) {
       driver.close();
       throw err;
@@ -605,11 +611,19 @@ export class Index {
     rolloutSlug: string;
     sourceUpdatedAt: string;
     sourceEvent?: string;
+    sessionStartedAt?: string;
   }): boolean {
+    if (!this.inTxn) {
+      let changed = false;
+      this.withTransaction(() => { changed = this.stageUpsert(out); });
+      return changed;
+    }
     const artifactId = artifactIdForRolloutKey(out.rolloutKey);
     const artifactFilename = artifactFilenameForId(artifactId);
     const sourceEvent = out.sourceEvent?.slice(0, 80) ?? "";
     const checkpointRank = checkpointRankFor(sourceEvent);
+    const carried = carryPreferences(this,out.rolloutKey,out);
+    if (carried) out = { ...out, ...carried };
     this.driver.run(
       `INSERT INTO stage1_outputs(${STAGE_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(rollout_key) DO UPDATE SET
@@ -624,9 +638,10 @@ export class Index {
          generated_at=excluded.generated_at,
          selected_for_phase2=0,
          status='pending'
-       WHERE excluded.checkpoint_rank > stage1_outputs.checkpoint_rank
-          OR (excluded.checkpoint_rank = stage1_outputs.checkpoint_rank
-              AND excluded.source_updated_at >= stage1_outputs.source_updated_at)`,
+       WHERE (excluded.checkpoint_rank >= stage1_outputs.checkpoint_rank
+              AND excluded.source_updated_at >= stage1_outputs.source_updated_at)
+          OR (excluded.checkpoint_rank=1 AND stage1_outputs.checkpoint_rank=2 AND
+              ? > stage1_outputs.source_updated_at AND excluded.source_updated_at >= ?)`,
       [
         out.rolloutKey,
         out.rawMemory,
@@ -642,9 +657,12 @@ export class Index {
         0,
         0,
         "pending",
+        out.sessionStartedAt ?? "", out.sessionStartedAt ?? "",
       ],
     );
-    return (this.driver.get<{ c: number }>("SELECT changes() AS c")?.c ?? 0) > 0;
+    const changed = (this.driver.get<{ c: number }>("SELECT changes() AS c")?.c ?? 0) > 0;
+    if (changed) stageFacts(this.driver, { ...out, artifactFilename });
+    return changed;
   }
 
   /** Restore a validated backup row without resetting lifecycle/usage state.
@@ -717,7 +735,15 @@ export class Index {
     // maxInputs limits only new pending rows; selected rows are retained until
     // they fall outside the selection window or are explicitly deleted.
     const retained = active.filter((r) => r.status === "selected");
-    const pending = active.filter((r) => r.status === "pending").slice(0, Math.max(1, cfg.maxInputs));
+    const backlog = active.filter((r) => r.status === "pending");
+    const limit = Math.max(1,cfg.maxInputs);
+    const pending = backlog.slice(0,limit);
+    if (backlog.length > limit) {
+      const aged = backlog.filter(r => Date.parse(r.generatedAt) < Date.now() - 6 * 3600_000);
+      const priority = aged.length ? aged : backlog.filter(r => r.rolloutSlug === "user-preferences");
+      const first = priority.sort((a,b) => a.generatedAt.localeCompare(b.generatedAt))[0];
+      if (first && !pending.includes(first)) pending[pending.length - 1] = first;
+    }
     return [...retained, ...pending];
   }
 
@@ -752,10 +778,15 @@ export class Index {
   }
 
   stageMarkDeleted(keys: string[]): void {
+    if (!this.inTxn) {
+      this.withTransaction(() => this.stageMarkDeleted(keys));
+      return;
+    }
     for (const key of keys) {
       // Keep the selected marker: rows that were once consolidated stay in
       // the DB for audit/revival (codex keeps integrated rows); only rows
       // that were never selected are physically recycled by stagePruneRetention.
+      this.driver.run("UPDATE memory_facts SET status='expired',ended_at=? WHERE source=(SELECT artifact_filename FROM stage1_outputs WHERE rollout_key=?) AND status IN ('pending','active','disputed')", [new Date().toISOString(), key]);
       this.driver.run("UPDATE stage1_outputs SET status = 'deleted' WHERE rollout_key = ?", [key]);
     }
   }
@@ -786,9 +817,12 @@ export class Index {
     maxUnusedDays?: number,
     keepKeys: readonly string[] = [],
   ): { rollout_key: string; artifact_filename: string | null }[] {
-    // Single statement (DELETE ... RETURNING) so the prune is atomic even
-    // outside an explicit transaction: a concurrent commit cannot mark a
-    // row selected between the scan and the delete (cross-process race).
+    // Facts and the stage row share the write lock, including direct calls.
+    if (!this.inTxn) {
+      let removed: ReturnType<Index["stagePruneRetention"]> = [];
+      this.withTransaction(() => { removed = this.stagePruneRetention(batch, maxUnusedDays, keepKeys); });
+      return removed;
+    }
     // ISO strings compare lexicographically in the same format as
     // last_usage/source_updated_at (see stageSetUsage).
     // Guard the cutoff arithmetic: a direct-API caller can pass days ~1e7
@@ -814,10 +848,17 @@ export class Index {
         this.driver.run("INSERT OR IGNORE INTO temp.prune_keep(key) VALUES (?)", [key]);
       }
     }
-    return this.driver.all<{ rollout_key: string; artifact_filename: string | null }>(
+    const deleted = this.driver.all<{ rollout_key: string; artifact_filename: string | null }>(
       `DELETE FROM stage1_outputs WHERE rollout_key IN (SELECT rollout_key FROM stage1_outputs WHERE selected_for_phase2 = 0 AND (status = 'deleted' OR (? IS NOT NULL AND COALESCE(last_usage, source_updated_at) < ?)) ${keepFilter} ORDER BY COALESCE(last_usage, source_updated_at) ASC, source_updated_at ASC LIMIT ?) RETURNING rollout_key, artifact_filename`,
       [cutoff, cutoff, batch],
     );
+    for (const row of deleted) if (row.artifact_filename) this.removeFactSource(row.artifact_filename);
+    return deleted;
+  }
+
+  private removeFactSource(source: string) {
+    this.driver.run("DELETE FROM memory_facts WHERE source=?", [source]);
+    this.driver.run("DELETE FROM memory_reviews WHERE source=?", [source]);
   }
 
   /** Bulk artifact-filename -> rollout_key resolution for the A3 keep-set: the
@@ -871,8 +912,14 @@ export class Index {
   }
 
   stagePurge(rolloutKey: string): Stage1OutputRow | undefined {
+    if (!this.inTxn) {
+      let removed: Stage1OutputRow | undefined;
+      this.withTransaction(() => { removed = this.stagePurge(rolloutKey); });
+      return removed;
+    }
     const row = this.stageGet(rolloutKey);
     if (row) {
+      this.removeFactSource(row.artifactFilename);
       this.driver.run("DELETE FROM stage1_outputs WHERE rollout_key = ?", [rolloutKey]);
     }
     return row;
@@ -1370,6 +1417,8 @@ export class Index {
       );
       blockSources += this.driver.get<{ c: number }>("SELECT changes() AS c")?.c ?? 0;
     }
+    if (hasFtsTable) this.driver.run("DELETE FROM memory_fts WHERE rel IN ('MEMORY.md','memory_summary.md') OR rel LIKE 'skills/%'");
+    this.metaDelete("memory_fts_manifest");
     this.metaDelete("memory_fts_meta");
     this.metaDelete("memory_blocks_content_hash");
     this.metaDelete("memory_blocks_synced_at");

@@ -366,7 +366,7 @@ test("an in-flight edit invalidates the note even if the provider omits its file
   expect(book()).toContain("NewerFact");
 });
 
-test("a bounded batch advances only reviewed versions even with an identical diff on replay", async () => {
+test("a replay of a rejected version is unmasked for review only and remains unavailable until reviewed", async () => {
   for (let i = 0; i < 17; i++) seed("Theme" + i, "dsh|" + i);
   const first = await planConsolidation(root, undefined, { reviewBytes: 256000 });
   expect(first.pendingRollouts).toHaveLength(16);
@@ -381,11 +381,14 @@ test("a bounded batch advances only reviewed versions even with an identical dif
   await simulate(diff, turn(read(rel)), turn(finish([], [last.artifactFilename])));
   db.stageUpsert(last);
   const replay = await planConsolidation(root);
-  expect(replay.diff).toHaveLength(0);
+  // A rejected source has a masked published projection. A replay exposes
+  // the candidate privately to the writer, never on the public read face.
+  expect(replay.diff.some(d => d.rel === rel)).toBe(true);
+  expect(readWorkspaceText(root, rel)).toBe("[retired]\n");
   expect(replay.changed).toBe(true);
   await expect(simulate(turn(finish()))).rejects.toThrow(/did not complete/);
   expect(db.stageGet(last.rolloutKey)?.status).toBe("pending");
-  await simulate(turn(read(rel)), turn(finish([], [last.artifactFilename])));
+  await simulate(diff, turn(read(rel)), turn(finish([], [last.artifactFilename])));
   expect(db.stageGet(last.rolloutKey)?.status).toBe("selected");
 });
 
@@ -523,6 +526,9 @@ test("pasted source markers in raw text cannot hide another session or revive a 
       report: "corrected", superseded_facts: [link], skipped_rollouts: [db.stageGet(other)?.artifactFilename],
     } }));
   const raw = readWorkspaceText(root, "raw_memories.md");
-  expect(raw.split(fact)).toHaveLength(2);
-  expect(raw).toContain("independent\nrollout_summary_file: " + old.name + "\n- Theme is " + fact);
+  // The original is kept for audit only. The skipped section must not be
+  // projected, and the forged marker must not change attribution.
+  expect(raw).not.toContain(fact);
+  expect(db.stageGet(other)?.rawMemory).toContain("independent\nrollout_summary_file: " + old.name + "\n- Theme is " + fact);
+  expect(raw).toContain("Theme is Graphite");
 });

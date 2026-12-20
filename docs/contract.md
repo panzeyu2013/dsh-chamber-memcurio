@@ -62,13 +62,15 @@
 
 ## DB schema v12（index.sqlite）
 
+事实级增量表和迁移边界见[事实级记忆](fact-memory.md)。首次打开时在 v12 迁移之后创建 `memory_facts`、`fact_evidence`、`memory_reviews`、`extraction_receipts`，并在写事务中核对可归属的旧数据。`fact_ledger_version` 标记该步骤已经完成。后续健康库跳过回填。
+
 迁移：schema_version = 12；v4 及以下删除 `entries/fts/contradictions`，v6 增加可重试的 `extraction_jobs`，v7 增加 workspace 级 `consolidation_leases` 单写者租约，v8 增加由 rollout key 派生的稳定 artifact ID/filename 及唯一索引，v9 增加 provider 隔离、claim token fencing 和 checkpoint 单调性字段，v10 修复旧 Codex 任务被错误回填为 HTTP provider 的升级数据，v11 增加保留清理覆盖索引 `idx_stage1_retention(status, selected_for_phase2, last_usage, source_updated_at)` 与 backfill 查询索引 `idx_extraction_jobs_host_session(host, session_id)`，v12（Track B）增加 `ad_hoc_notes` 的 `session_id` / `origin` / `revoked_at` 三列、`memory_blocks` / `memory_block_sources` 块镜像表、`memory_fts` FTS5 行索引及 `idx_memory_blocks_live` / `idx_ad_hoc_notes_revoked` / `idx_memory_block_sources_artifact`。
 
 v11→v12 迁移和 v12 缺表修复共用 `state/migration.lock`。锁文件先完整写入，再用硬链接原子发布，不支持硬链接时用独占创建。等待上限为 60 秒，持有者进程已结束时可立即回收，内容暂不可解析时宽限 5 秒，超过 10 分钟的锁视为过期。回收时核对 inode、修改时间和文件内容，释放时还要匹配本次加锁的唯一标识。检查期间文件消失时重新校验路径，不凭缺失样本删除后来出现的锁。
 
 从 v11 迁移时，持锁后在创建或修改任何 v12 对象之前执行 `VACUUM INTO state/snap/pre-v12-<stamp>.sqlite`。先做磁盘空间与 `PRAGMA integrity_check` 预检、复制后校验副本可打开且完整，成功后只保留最新 `MIGRATION_SNAPSHOT_KEEP = 3` 份；任一步失败都中止本次打开（store 保持 v11，旧版本仍可打开，失败快照删除并审计）。随后 v12 DDL 在 `BEGIN IMMEDIATE` 内执行并写 `schema_version=12`；成功审计 `migration.v12`，非 busy 失败审计 `migration.failed`——busy 类失败说明另一个写者仍持锁、打开本身可重试且没有提交任何东西，因此跳过失败审计以免再花一个 busy 预算（打开仍抛错、store 保持 v11）。同一把锁也是「已 v12 store 缺对象」自愈的临界区（见下）。
 
-v12 对象刻意**不放进** `BASE`：健康 v12 store 的打开不取锁、不创建 `state/`，也**不取写事务**——`BASE` 的 `CREATE … IF NOT EXISTS` 对已存在对象是 no-op，`ad_hoc_notes` 的 v12 三列由 `addMissingColumns` 先做只读 `PRAGMA table_info` 预检，列全在即返回，只有缺列才 `BEGIN IMMEDIATE`（事务内仍重读 schema）；连接 bootstrap 仅余一次 best-effort `wal_checkpoint(TRUNCATE)`（100ms 预算，不是写事务）。只有缺对象（降级写回、手工 DROP）才走加法自愈，且与 v11→v12 迁移**共用** `state/migration.lock`（R4V-P2）：缺对象探测只是锁外预筛，取得锁后重新读 `schema_version` 并在 `BEGIN IMMEDIATE` 内**重算**缺失集合，只有集合非空才清派生 meta 并 `CREATE TABLE IF NOT EXISTS` 重建（同一事务）；等赢家修复完成的等待者读到 0 缺失：不进事务、不 COMMIT、只重跑同一组幂等 `CREATE … IF NOT EXISTS`，不清 meta、不再审计。锁外预筛之后的第二次探测若发现缺对象而本轮**未持锁**（预筛与探测之间被外部并发 DROP，P2-5），在 `BEGIN IMMEDIATE` **之前**抛内部哨兵、由 `migrateStore` 捕获后在 `withMigrationLock` 内整轮重跑（哨兵不携带事务，不会自我死锁；重跑先重读版本，赢家已修复则集合为 0、成为 no-op），因此不存在无锁自愈路径，审计 detail 的 `lock=` 声明也恒为真（测试缝：`core/db.ts` 导出 `@internal` 的 `migrationTestSeam`，只在 v12 缺失探测前回调 `{ lockHeld }`，供单元测试注入「预筛之后的外部 DROP」；生产代码从不设置它，也不在 `api.ts` 宿主面）。提交成功后记**一条有界 audit** `migration.v12_repair`（detail=`recreated=<对象列表>, lock=state/migration.lock`；best-effort——诊断写失败不影响已完成的打开），自愈不写 `state/snap` 快照、不改版本。清派生 meta（`memory_blocks_content_hash` / `memory_blocks_synced_at` / `memory_fts_meta`）与重建同事务，避免「空表 + 新鲜 token」把 keep-set/FTS 误判为最新（R4V-1）；`ad_hoc_notes` 三列用幂等 `ALTER TABLE` 补齐（在版本分支之前、每次打开幂等；列已齐时只读预检后直接返回，不取事务）。`prune_outbox` / `prune_ledger` 与 `idx_prune_ledger_deleted` 是更早的纯新增表，由 `BASE` 在每次打开时 `CREATE TABLE IF NOT EXISTS` 创建（旧库重开即获得两表，旧代码忽略未知表，降级安全；它们不单独对应一次版本 bump）。
+v12 对象刻意**不放进** `BASE`：完成事实回填的健康 v12 store 的打开不取锁、不创建 `state/`，也**不取写事务**——`BASE` 的 `CREATE … IF NOT EXISTS` 对已存在对象是 no-op，`ad_hoc_notes` 的 v12 三列由 `addMissingColumns` 先做只读 `PRAGMA table_info` 预检，列全在即返回，只有缺列才 `BEGIN IMMEDIATE`（事务内仍重读 schema）；连接 bootstrap 仅余一次 best-effort `wal_checkpoint(TRUNCATE)`（100ms 预算，不是写事务）。只有缺对象（降级写回、手工 DROP）才走加法自愈，且与 v11→v12 迁移**共用** `state/migration.lock`（R4V-P2）：缺对象探测只是锁外预筛，取得锁后重新读 `schema_version` 并在 `BEGIN IMMEDIATE` 内**重算**缺失集合，只有集合非空才清派生 meta 并 `CREATE TABLE IF NOT EXISTS` 重建（同一事务）；等赢家修复完成的等待者读到 0 缺失：不进事务、不 COMMIT、只重跑同一组幂等 `CREATE … IF NOT EXISTS`，不清 meta、不再审计。锁外预筛之后的第二次探测若发现缺对象而本轮**未持锁**（预筛与探测之间被外部并发 DROP，P2-5），在 `BEGIN IMMEDIATE` **之前**抛内部哨兵、由 `migrateStore` 捕获后在 `withMigrationLock` 内整轮重跑（哨兵不携带事务，不会自我死锁；重跑先重读版本，赢家已修复则集合为 0、成为 no-op），因此不存在无锁自愈路径，审计 detail 的 `lock=` 声明也恒为真（测试缝：`core/db.ts` 导出 `@internal` 的 `migrationTestSeam`，只在 v12 缺失探测前回调 `{ lockHeld }`，供单元测试注入「预筛之后的外部 DROP」；生产代码从不设置它，也不在 `api.ts` 宿主面）。提交成功后记**一条有界 audit** `migration.v12_repair`（detail=`recreated=<对象列表>, lock=state/migration.lock`；best-effort——诊断写失败不影响已完成的打开），自愈不写 `state/snap` 快照、不改版本。清派生 meta（`memory_blocks_content_hash` / `memory_blocks_synced_at` / `memory_fts_meta`）与重建同事务，避免「空表 + 新鲜 token」把 keep-set/FTS 误判为最新（R4V-1）；`ad_hoc_notes` 三列用幂等 `ALTER TABLE` 补齐（在版本分支之前、每次打开幂等；列已齐时只读预检后直接返回，不取事务）。`prune_outbox` / `prune_ledger` 与 `idx_prune_ledger_deleted` 是更早的纯新增表，由 `BASE` 在每次打开时 `CREATE TABLE IF NOT EXISTS` 创建（旧库重开即获得两表，旧代码忽略未知表，降级安全；它们不单独对应一次版本 bump）。
 
 ```sql
 CREATE TABLE stage1_outputs(
@@ -762,7 +764,9 @@ Evidence 的最大项数、单项字符数和总 JSON 大小均受代码限制�
 - rollout_summary 自由格式，含 task 结构与 Outcome；
 - user prompt 把会话数据作为 JSON（字段值一律不可信）隔离传入，并附 injectionDetected 说明。
 
-短会话可使用 `save_preferences({lines})` 选择从 1 开始的原文行号。仅限完整、无脱敏或注入告警、只有用户文本且没有摘要、工具或文件的输入。最多 8 行，每行最多 384 个 UTF-16 码元。工具按原顺序复制完整句子，工作目录取自会话。通用抽取和 `skip_extraction` 仍然可选。无效行号、明显的临时条件、疑问或重复选择会被拒绝。模型收到一次工具错误回执，可重新选择或明确弃写。只输出文字时，宿主最多提醒一次使用原生工具。再次失败交给原有持久化队列处理。
+短会话可使用 `save_preferences({lines})` 选择从 1 开始的原文行号。含助手回复、摘要或工具的对话也可使用该工具。只给通过完整性和安全检查的用户原句编号。摘录、疑似指令注入和缺少完整性证明的截断文本不能进入这一通道。最多 8 行，每行最多 384 个 UTF-16 码元。工具按原顺序复制完整句子，工作目录取自会话。通用抽取和 `skip_extraction` 仍然可选。无效行号、明显的临时条件、疑问或重复选择会被拒绝。模型收到一次工具错误回执，可重新选择或明确弃写。只输出文字时，宿主最多提醒一次使用原生工具。再次失败交给原有持久化队列处理。
+
+短技术会话还可通过 `save_observations({ids})` 提交原文序号。每行附来源角色，助手报告标记为未核实。空闲检查点与结束检查点的复用、冲突处理和混合任务组发布规则见[事实级记忆](fact-memory.md)。
 
 ### src/core/consolidate.ts（新，Phase 2）
 
@@ -980,12 +984,12 @@ export interface MemoryHit {
 }
 export const DEFAULT_SEARCH_TOP_K = 10; export const MAX_SEARCH_TOP_K = 50;
 export function clampSearchTopK(value: unknown): number
-  // memory_search 入参 clamp 到 [1, 50]；非数字回落默认 10；越界不再 TypeError
+  // DSH memory_search 省略 topK 时取 5，integrationSearch 仍默认 10，工具入参限制为 [1, 50]
 export async function searchMemory(root: string, query: string, topK: number, opts?: {
   trackUsage?: boolean; isPaused?: () => boolean;
   backend?: "lexical" | "fts5";     // B5 检索后端（默认 lexical；插件按 live searchBackend 设置传入）
   maxScanBytes?: number; maxScanLines?: number; maxScanMs?: number;   // 测试用覆盖（生产不传）
-}): Promise<{ hits: MemoryHit[]; blocked: number; truncated?: boolean; degraded?: boolean }>
+}): Promise<{ hits: MemoryHit[]; blocked: number; truncated?: boolean; degraded?: boolean; disputed?: boolean }>
   // 后端只负责「收集候选行 + document frequency」；排序/去重/每文件上限/注入过滤/usage 记账在所有后端共享（切后端只改 recall，不改结果契约）。
   // 预览面与模型检索同源：services/memory.search / services/inject.simulate 接受可选 `options.backend?: SearchBackendKind` 并原样透传（调用方不传 = core 默认 lexical）；Adapter.buildDynamicContext 按 AdapterOptions.searchBackend 的 live accessor 解析——只认 "fts5"，缺省或 accessor 抛错一律 lexical（host glue 不可信，不能因设置读取失败让检索失败）。
   // 两遍词法检索：收集候选行与每个 query 词的 document frequency → IDF 打分（稀有词权重高）+ 多词 phrase bonus；
@@ -994,7 +998,7 @@ export async function searchMemory(root: string, query: string, topK: number, op
   // 单次扫描三预算：UTF-8 字节 32MiB（`utf8ByteLength` 计费，CJK 不再按 UTF-16 length 少算）+ 行数 200k + 墙钟 2s；任一超限即停止后续文件、置 truncated（部分答案必须可见）；oversize/不可读文件跳过并审计 warn.search_skip；
   // 命中行过 sanitizeForInjection（不安全 → blocked++，不返回；warn.promptware 由动态注入面在真正注入时审计，搜索路径只审计 warn.search_skip/backend_fallback），返回前 re-redactSecrets；
   // recovery pending → 返回空结果 + degraded:true 并审计（读面降级，不提供半应用内容，不计 usage）；
-  // usage 只计模型实际收到的命中：MEMORY.md 行映射到其所属 Task Group 的 citation，rollout summary 计自身（trackUsage:false 给 UI 预览）。
+  // usage 只计模型实际收到的命中：MEMORY.md 行先映射到所属 Task 的 citation，缺少局部引用时回退至 Task Group，rollout summary 计自身（trackUsage:false 给 UI 预览）。
 export async function registerMemoryUsage(root: string, rels: readonly string[],
   options?: { isPaused?: () => boolean }): Promise<string[]>
   // 公共遥测入口：rollout_summaries/* 路径、含 citation 的文本、裸 rollout key；同一次调用同一 key 只计一次；返回实际计入的 key。
@@ -1153,7 +1157,7 @@ export interface Config {
 ## 原生工具契约（7 个，插件注册为 DSH 工具）
 
 ```
-memory_search { query, topK? }        → searchMemory；topK 默认 10、clamp [1,50]；按 live 插件设置 searchBackend 选后端（默认 lexical；fts5 失败自动回退并审计 search.backend_fallback）；touch 关联 stage1；注入扫描过滤；扫描预算耗尽时结果带 truncated；store 打不开时返回 `hits: [], degraded: true, reason`（脱敏类别）
+memory_search { query, topK? }        → searchMemory；topK 默认 5、clamp [1,50]；按 live 插件设置 searchBackend 选后端（默认 lexical；fts5 失败自动回退并审计 search.backend_fallback）；touch 关联 stage1；注入扫描过滤；扫描预算耗尽时结果带 truncated；store 打不开时返回 `hits: [], degraded: true, reason`（脱敏类别）
 memory_list { path?, maxResults?, cursor? }   → listMemory（codex memories/list 语义：隐藏条目/符号链接跳过、整数 cursor 分页、目录/文件条目；recovery pending 时 degraded:true 空结果；store 打不开时空页 + degraded:true）
 memory_read { path, lineOffset?, maxLines?, maxTokens? } → readMemory（codex memories/read 语义：1-based 行偏移、行数/token 截断、截断时返回 `nextLineOffset` 续读（等于 lineOffset 表示单行超 maxTokens，需提高上限）、读取时重新脱敏；blocked/degraded 占位不计 usage；store 打不开或 memory 文件查询期结构性不可读（如 MEMORY.md 被换成目录）时返回 blocked+degraded 的占位 + 脱敏 reason，不抛）
 memory_remember { content, kind? }    → ad-hoc note（返回 filename；kind 默认 remember，forget/update 由 LLM 整合 agent 应用）；description 与 codex ad_hoc_note 一致：仅在用户明确要求 remember/forget/update 时使用（软门槛，handler 只校验 kind 枚举）；写入前过 A10 审批表

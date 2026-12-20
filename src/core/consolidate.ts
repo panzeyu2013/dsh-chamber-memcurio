@@ -1,3 +1,4 @@
+import { allowReconsideration, maskReview, planFacts, publishedPreferences, reviewMasks, type PublishedPreferences } from "./facts.js";
 import { NATIVE_CALL_REMINDER, preferenceReview, type PreferencePlan } from "./preferences.js";
 import { checkSupersessions, supersededFactsSchema, type SupersededFact } from "./supersession.js";
 import { planRevisions, projectEvidence, retiredLines } from "./memory-lifecycle.js";
@@ -554,8 +555,10 @@ export async function planConsolidation(
     }
 
     const retired = retiredLines(idx);
+    allowReconsideration(idx,retired,rows.filter(r => included.has(r.rolloutKey)));
+    const masks = reviewMasks(idx);
     for (const [rel, content] of Object.entries(artifacts)) {
-      artifacts[rel] = projectEvidence(retired, rel, content);
+      artifacts[rel] = maskReview(masks, rel, projectEvidence(retired, rel, content));
     }
     const baseline = loadBaseline(root);
     // Docs owned by the consolidator stay as-is on disk; rollout summaries
@@ -793,6 +796,7 @@ export function ownerDeadRecoveryOptions(
 export interface ConsolidateInput {
   /** Authoritative update times for prior selections and this review batch. */
   sourceTimes?: Record<string, string>;
+  priorPreferences?: PublishedPreferences;
   /** Artifact filenames requiring review in this transaction. */
   pendingRollouts?: string[];
   /** Exact ad-hoc bullet to replace when the deterministic writer owns it. */
@@ -1562,7 +1566,9 @@ export class LlmLoopConsolidateProvider implements ConsolidateProvider {
       }
       let reply: Awaited<ReturnType<LlmChannel["agent"]>>;
       try {
-        reply = await channel.agent(system, messages, preferences?.tools ?? CONSOLIDATE_TOOLS, budgetCtrl.signal);
+        const tools = preferences && preview?.plan.links.length && messages.includes(preview.receipt)
+          ? [...preferences.tools].reverse() : preferences?.tools ?? CONSOLIDATE_TOOLS;
+        reply = await channel.agent(system, messages, tools, budgetCtrl.signal);
       } catch (err) {
         if (budgetExceeded) {
           throw new WorkerTimeoutError("consolidation run budget exceeded", "RUN_BUDGET");
@@ -3411,7 +3417,9 @@ export async function runConsolidation(
       ? Object.fromEntries(idx.stageList().filter((row) => row.status === "selected" || pendingRollouts.includes(row.artifactFilename))
         .map((row) => [row.artifactFilename, row.sourceUpdatedAt]))
       : {};
+    const priorPreferences = publishedPreferences(idx,pendingRollouts);
     const input: ConsolidateInput = {
+      priorPreferences: structuredClone(priorPreferences),
       sourceTimes: { ...sourceTimes },
       workspace,
       diff: freshPlan.diff,
@@ -3613,10 +3621,14 @@ export async function runConsolidation(
     }
     const nextBook = afterWorkspace["MEMORY.md"]?.content ?? "";
     const links = checkSupersessions(result.supersededFacts, {
-      workspace: { ...published, ...freshPlan.artifacts }, pendingRollouts, sourceTimes,
+      workspace: { ...published, ...freshPlan.artifacts }, pendingRollouts, sourceTimes, priorPreferences,
     }, nextBook, result.skippedRollouts);
     if (typeof links === "string") throw new Error("invalid supersession: " + links);
     const revisions = planRevisions(idx, consumedNotes, published["MEMORY.md"] ?? "", nextBook, links);
+    const facts = planFacts(idx, pendingRollouts, result.skippedRollouts ?? [], links,
+      published["MEMORY.md"] ?? "", nextBook, consumedNotes);
+    facts.project(afterWorkspace);
+    facts.project(baselineWorkspace);
     revisions.project(afterWorkspace);
     revisions.project(baselineWorkspace);
     // Codex parity (phase2.rs:406-418): the artifact SET is what the next
@@ -3687,6 +3699,7 @@ export async function runConsolidation(
             throw new CommitInputConflict("prune candidate used during consolidation; retry");
           }
         }
+        facts.commit();
         revisions.commit();
         settleNotes(idx, consumedNotes);
         if (provider instanceof LlmLoopConsolidateProvider) {

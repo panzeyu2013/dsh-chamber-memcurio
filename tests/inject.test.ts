@@ -100,7 +100,7 @@ describe("renderStaticContext", () => {
 });
 
 describe("renderReadPathInstructions", () => {
-  test("carries the memory contracts and no retrieval mechanics", () => {
+  test("requires a search before making claims about prior decisions and leaves navigation to tools", () => {
     const text = renderReadPathInstructions();
     expect(text.startsWith("## memory\n")).toBe(true);
     // Contracts stay in the system section: decision boundary, honesty,
@@ -115,7 +115,8 @@ describe("renderReadPathInstructions", () => {
     // reads them when it picks the tool.
     expect(text).not.toContain("Memory layout");
     expect(text).not.toContain("Quick memory pass");
-    expect(text).not.toContain("memory_search");
+    expect(text).toContain("call memory_search FIRST");
+    expect(text).toContain("Respect requests to avoid memory");
     expect(text).not.toContain("memory_read");
     expect(text).not.toContain("memory_list");
     expect(text).not.toContain("memory_status");

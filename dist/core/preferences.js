@@ -1,3 +1,4 @@
+import { correctionTarget, incompatible, fingerprint } from "./fact-identity.js";
 import { parseMemoryGroups } from "./capacity.js";
 import { rawSections } from "./phase2-review.js";
 import { redactSecrets, sanitizeForInjection } from "./sanitize.js";
@@ -44,6 +45,38 @@ export function preferenceLines(snapshot) {
     if (lines.length && lines.length <= MAX_LINES && lines.every((s) => s.length <= 384 && cleanText(s)))
         return lines;
 }
+/** In a dialogue, expose only original, self-contained user statements as
+ * selectable references. Replies, pasted snippets and tool output never
+ * receive line numbers. Keep the full technical path for non-preferences. */
+export function dialoguePreferences(snapshot) {
+    const evidence = snapshot.evidence;
+    if (!evidence || evidence.injectionDetected || !snapshot.workdir ||
+        !cleanText(snapshot.workdir) || snapshot.workdir.length > 512 ||
+        !evidence.items.some(item => item.kind !== "user"))
+        return;
+    const lines = [];
+    for (const item of evidence.items) {
+        if (item.kind !== "user" || !item.text || item.incomplete || /```|~~~|\[REDACTED\]/i.test(item.text))
+            continue;
+        // A redacted/truncated legacy snapshot has no per-item completeness proof.
+        if ((evidence.truncated || evidence.redacted) && !item.intact)
+            continue;
+        for (const line of item.text.split("\n").map(s => s.trim())) {
+            if (line.length < 2 || line.length > 384 || !cleanText(line) ||
+                /^(?:[-*#>"'“‘]|示例|例如|引用|举例|example\b|quote\b)/i.test(line))
+                continue;
+            lines.push(line);
+        }
+    }
+    const recent = lines.slice(-MAX_LINES);
+    // Do not grant a selectable reference to a proposal withdrawn by a later
+    // turn. The full conversation still goes through contextual extraction.
+    if (recent.some(line => /撤回|收回刚才|取消刚才|算了|先别改|维持原样|\b(?:never mind|nevermind|disregard (?:that|my)|withdraw|scratch that)\b/i.test(line)))
+        return;
+    if (!recent.some(line => /默认|今后|以后|偏好|优先|一律|长期|统一|作废|改为|改成|取代|废止|不再|切回|请记住|\b(?:always|default|prefer|preference|instead|from now on|no longer|permanent|remember|replace|switch to)\b/i.test(line)))
+        return;
+    return recent;
+}
 export function eligiblePreferences(lines) {
     return lines.flatMap((line, i) => safeLine(line) ? [i + 1] : []);
 }
@@ -78,7 +111,7 @@ function handbook(sources, cwd) {
 }
 /** A bounded alternative to retyping a handbook and several random file IDs.
  * Only accept a lossless reconstruction from the actual cited sources. Any
- * other edit, mixed store or incomplete source takes the full writer path. */
+ * other edit of the managed group or incomplete source takes the full writer path. */
 export function preferenceReview(input, diff) {
     const { workspace, pendingRollouts: pending } = input;
     if (pending?.length !== 1 || input.notes.length || input.prunedResources?.length || input.prunedSummaries?.length ||
@@ -88,16 +121,22 @@ export function preferenceReview(input, diff) {
     if (!name || input.diff.some((entry) => entry.rel !== "raw_memories.md" && entry.rel !== "rollout_summaries/" + name))
         return;
     const book = workspace["MEMORY.md"] ?? "";
-    const previous = parseMemoryGroups(book).citedFilenames;
-    if (previous.includes(name) || previous.length > 16)
+    const groups = parseMemoryGroups(book).groups;
+    const managed = groups.filter(g => g.header === "# Task Group: " + GROUP);
+    if (managed.length > 1 || groups.some(g => !managed.includes(g) && g.citations.includes(name)))
         return;
+    const group = managed[0];
+    const previous = group?.citations ?? [];
+    if (previous.length > 16)
+        return;
+    const prior = input.priorPreferences?.[name];
     const raw = rawSections(workspace["raw_memories.md"] ?? "").get(name)?.text;
     const cwd = raw?.match(/^cwd: ([^\n]+)$/m)?.[1];
     if (!cwd || !raw || !sanitizeForInjection(cwd).safe)
         return;
     const files = [diff, ...(book ? ["MEMORY.md"] : [])];
     const sources = [];
-    for (const file of [...previous, name]) {
+    for (const file of [...previous.filter(n => n !== name), name]) {
         const rel = "rollout_summaries/" + file;
         const recap = workspace[rel];
         if (!recap?.startsWith(RECAP + "\n\n"))
@@ -110,11 +149,31 @@ export function preferenceReview(input, diff) {
         files.push(rel);
     }
     const incoming = sources.pop();
-    if (!incoming || book !== handbook(sources, cwd))
+    if (!incoming)
         return;
     const fields = preferenceFields({ lines: incoming.facts.map((_, i) => i + 1) }, incoming.facts, cwd);
     if (!fields || raw.trimEnd().split("\n").slice(4).join("\n") !== fields.raw_memory)
         return;
+    if (previous.includes(name)) {
+        if (!prior)
+            return;
+        const facts = prior.digests.map(d => incoming.facts.find(f => fingerprint(f) === d));
+        if (!facts.every((f) => !!f))
+            return;
+        sources.splice(previous.indexOf(name), 0, { name, facts });
+        const fresh = incoming.facts.filter(f => !facts.includes(f));
+        if (fresh.length)
+            incoming.facts = fresh;
+    }
+    const original = group?.text.trimEnd() ?? "";
+    if (original !== handbook(sources, cwd).trimEnd())
+        return;
+    const render = (kept) => {
+        const replacement = handbook(kept, cwd);
+        if (original)
+            return book.replace(original, () => replacement.trimEnd());
+        return book ? book.trimEnd() + "\n\n" + replacement : replacement;
+    };
     const old = sources.flatMap((source) => source.facts.map((fact) => ({ name: source.name, fact })));
     // Keep volatile paths, clocks and duplicate copies out of the first
     // comparison. The preview then returns every source before authorization.
@@ -175,6 +234,10 @@ export function preferenceReview(input, diff) {
             const action = actions[i];
             if (!choices.includes(action))
                 return "choose only letters listed for these rules";
+            const target = old.filter(rule => correctionTarget(rule.fact, fact));
+            if (target.length === 1 && (action === discard || action === add) && !old.some(rule => rule.fact === fact)) {
+                return "Explicit revision of an existing setting. Check the matching old rule and select its letter, or leave this batch pending.";
+            }
             if (action === discard)
                 continue;
             if (added.includes(fact) || old.some((rule) => rule.fact === fact))
@@ -185,18 +248,24 @@ export function preferenceReview(input, diff) {
             const prior = old[choices.indexOf(action)];
             if (!prior || displaced.has(prior.fact))
                 return "replace an existing rule at most once";
+            if (incompatible(prior.fact, fact, true))
+                return "different subject or property; choose " + add + " for independent rules";
             displaced.add(prior.fact);
             links.push({ previous_file: prior.name, previous_fact: prior.fact, current_file: incoming.name, current_fact: fact });
         }
         const kept = sources.map((s) => ({ ...s, facts: s.facts.filter((f) => !displaced.has(f)) })).filter((s) => s.facts.length);
-        if (added.length)
+        const same = kept.find(s => s.name === incoming.name);
+        if (same)
+            same.facts.push(...added);
+        else if (added.length)
             kept.push({ name: incoming.name, facts: added });
-        return { book: handbook(kept, cwd), links, skipped: added.length ? [] : [incoming.name] };
+        return { book: render(kept), links, skipped: added.length ? [] : [incoming.name] };
     };
     const preview = (plan) => [
         content, "--- End of evidence", "Proposed handbook", plan.book || "(empty)",
         ...plan.links.map((link) => `Replace "${link.previous_fact}" with "${link.current_fact}"`),
-        "Check the subject and scope. If correct, invoke finish_preferences using the native tool calling interface with an empty arguments object {}. Do not print its name as text. To revise, call preview_preferences again.",
+        chinese && plan.links.length && old.length === 1 ? "预览已经完成。核对对象和范围。正确就立即调用 finish_preferences，参数为 {}。只有预览错误时才重选。" :
+            "Check the subject and scope. If correct, invoke finish_preferences using the native tool calling interface with an empty arguments object {}. Do not print its name as text. To revise, call preview_preferences again.",
     ].join("\n");
     return { tools, system, question: question.join("\n"), pages, apply, preview };
 }

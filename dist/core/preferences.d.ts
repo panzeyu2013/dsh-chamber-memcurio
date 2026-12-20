@@ -8,6 +8,10 @@ export declare const PREFERENCE_EXTRACTION: string;
 /** Only direct, intact user statements qualify for verbatim extraction. Never
  * select a fragment from a truncated message or quote tool output as a rule. */
 export declare function preferenceLines(snapshot: RolloutSnapshot): string[] | undefined;
+/** In a dialogue, expose only original, self-contained user statements as
+ * selectable references. Replies, pasted snippets and tool output never
+ * receive line numbers. Keep the full technical path for non-preferences. */
+export declare function dialoguePreferences(snapshot: RolloutSnapshot): string[] | undefined;
 export declare function eligiblePreferences(lines: readonly string[]): number[];
 export declare function preferenceFields(args: unknown, lines: readonly string[], cwd: string): {
     rollout_slug: string;
@@ -21,7 +25,7 @@ export interface PreferencePlan {
 }
 /** A bounded alternative to retyping a handbook and several random file IDs.
  * Only accept a lossless reconstruction from the actual cited sources. Any
- * other edit, mixed store or incomplete source takes the full writer path. */
+ * other edit of the managed group or incomplete source takes the full writer path. */
 export declare function preferenceReview(input: ConsolidateInput, diff: string): {
     tools: ToolSpec[];
     system: string;

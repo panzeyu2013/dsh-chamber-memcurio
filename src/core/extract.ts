@@ -1,5 +1,8 @@
+import { attachEvidence } from "./facts.js";
+import { observationReview } from "./observations.js";
+import { checkpointIdentity, checkpointInput, previousReceipt } from "./checkpoints.js";
 import { createHash } from "node:crypto";
-import { eligiblePreferences, NATIVE_CALL_REMINDER, preferenceFields, preferenceLines, PREFERENCE_EXTRACTION, SAVE_PREFERENCES } from "./preferences.js";
+import { dialoguePreferences, eligiblePreferences, NATIVE_CALL_REMINDER, preferenceFields, preferenceLines, PREFERENCE_EXTRACTION, SAVE_PREFERENCES } from "./preferences.js";
 import { Index } from "./db.js";
 import type { ExtractionJobRow } from "./db.js";
 import { WorkerAbortedError } from "./channel.js";
@@ -33,6 +36,8 @@ export interface RolloutSnapshot {
 export type EvidenceKind = "user" | "assistant" | "tool" | "summary" | "event";
 
 export interface EvidenceInput {
+  intact?: boolean;
+  incomplete?: boolean;
   /** Signals from bounding an oversized host message before queueing it. */
   capture?: { redacted: boolean; injectionDetected: boolean };
   kind: EvidenceKind;
@@ -42,6 +47,8 @@ export interface EvidenceInput {
 }
 
 export interface EvidenceItem {
+  intact?: boolean;
+  incomplete?: boolean;
   kind: EvidenceKind;
   text?: string;
   name?: string;
@@ -116,6 +123,8 @@ function buildEvidenceSnapshot(inputs: readonly EvidenceInput[], order?: number[
     }
     const item: EvidenceItem = { kind: input.kind };
     if (text) item.text = text;
+    if (input.kind === "user" && (input.capture || input.incomplete)) item.incomplete = true;
+    else if (input.kind === "user" && (input.intact || order) && text && text === input.text?.trim()) item.intact = true;
     if (name) item.name = name;
     if (path) item.path = path;
     const itemSize = JSON.stringify(item).length;
@@ -182,6 +191,7 @@ export interface ExtractProvider {
    * claiming a durable job. A false result moves work to a non-retrying
    * blocked state until configuration becomes available. */
   availability?(): { configured: boolean; reason?: string };
+  readonly cacheIdentity?: string;
   /** null means the provider deliberately chose the no-op gate; provider
    * failures must reject so a durable queue can retry or dead-letter them. */
   extract(snapshot: RolloutSnapshot): Promise<Stage1Output | null>;
@@ -265,6 +275,10 @@ export class LlmExtractProvider implements ExtractProvider {
     }
   }
 
+  get cacheIdentity(): string {
+    return "facts-v1/" + (this.channel?.cacheIdentity ?? this.name);
+  }
+
   get name(): string {
     return this.claimName ?? this.channel?.name ?? "unconfigured";
   }
@@ -281,19 +295,21 @@ export class LlmExtractProvider implements ExtractProvider {
       throw new ProviderNotConfiguredError("no host model channel with native tool calling configured");
     }
     try {
-      const lines = preferenceLines(snapshot);
-      const system = lines ? PREFERENCE_EXTRACTION : EXTRACT_SYSTEM_PROMPT;
+      const lines = preferenceLines(snapshot) ?? dialoguePreferences(snapshot);
+      const observations = lines ? undefined : observationReview(snapshot);
+      const system = lines ? PREFERENCE_EXTRACTION : observations?.system ?? EXTRACT_SYSTEM_PROMPT;
       const messages: AgentTurnMessage[] = [{
         role: "user",
-        text: lines ? JSON.stringify(lines.map((text, i) => ({ line: i + 1, text }))) : buildExtractPrompt(snapshot),
+        text: lines ? JSON.stringify(lines.map((text, i) => ({ line: i + 1, text }))) : observations ? JSON.stringify(observations.quotes) : buildExtractPrompt(snapshot),
       }];
-      const reply = await channel.agent(system, messages, lines ? PREFERENCE_TOOLS : EXTRACT_TOOLS);
+      const tools = lines ? PREFERENCE_TOOLS : observations ? [observations.tool,...EXTRACT_TOOLS] : EXTRACT_TOOLS;
+      const reply = await channel.agent(system, messages, tools);
       const report: ExtractionPolicyReport = {};
       const fallback = snapshotToFallback(snapshot);
       const preferences = lines ? { lines, cwd: snapshot.workdir } : undefined;
       let output: Stage1Output | null;
       try {
-        output = parseExtractToolReply(reply, fallback, report, preferences);
+        output = parseExtractToolReply(reply, fallback, report, preferences, observations);
       } catch (err) {
         const call = reply.toolCalls[0];
         // One correction at most. Neither prose nor a rejected selection
@@ -318,6 +334,19 @@ export class LlmExtractProvider implements ExtractProvider {
         const corrected = await channel.agent(system, messages, tools);
         if (corrected.toolCalls.some((request) => !tools.some((tool) => tool.name === request.name))) throw err;
         output = parseExtractToolReply(corrected, fallback, report, preferences);
+      }
+      // A compact, explicit revocation in a mixed conversation is worth one
+      // independent check. Do not force a write or override a second skip.
+      if (!output && preferences && reply.toolCalls[0]?.name === SKIP_EXTRACTION &&
+          snapshot.evidence?.items.some(item => item.kind !== "user") &&
+          eligiblePreferences(preferences.lines).some(id =>
+            /作废|取代|改成|改为|废止|切回|不再|替换|\b(?:supersedes?|replaces?|instead|no longer)\b/i.test(preferences.lines[id-1] ?? ""))) {
+        const verify = await channel.agent(system+"\nCheck whether the user explicitly revoked or replaced a standing rule. Skip if tentative, temporary or withdrawn.",
+          messages,[SAVE_PREFERENCES,...PREFERENCE_TOOLS.filter(tool => tool.name === SKIP_EXTRACTION)]);
+        if (verify.toolCalls.some(call => call.name !== SKIP_EXTRACTION && call.name !== SAVE_PREFERENCES.name)) {
+          throw new ExtractReplyError("invalid","unexpected verification tool");
+        }
+        output = parseExtractToolReply(verify,fallback,report,preferences);
       }
       if (report.repairedLines !== undefined) {
         this.notifyPolicyRepair(report.repairedLines);
@@ -555,7 +584,8 @@ export function extractionIdempotencyKey(snapshot: RolloutSnapshot, sourceEvent:
     snapshot.host,
     snapshot.sessionId,
     sourceEvent,
-    evidence.contentHash,
+    snapshot.startedAt, snapshot.workdir, snapshot.summary, snapshot.tools, snapshot.files,
+    evidence.truncated, evidence.injectionDetected, evidence.redacted, evidence.contentHash,
   ]);
 }
 
@@ -667,6 +697,7 @@ export async function processExtractionQueue(
   const drainStartedAt = Date.now();
   const claimIdx = await Index.create(indexDb(root));
   let job: ExtractionJobRow | undefined;
+  let previous: ReturnType<typeof previousReceipt>;
   try {
     const availability = provider.availability?.();
     if (availability && !availability.configured) {
@@ -687,6 +718,7 @@ export async function processExtractionQueue(
       claimIdx.audit("extract.queue_unblocked", "-", `provider=${provider.name}; jobs=${unblocked}`);
     }
     job = claimIdx.extractionClaim(provider.name, new Date().toISOString(), opts.leaseMs ?? 120_000);
+    if (job) previous = previousReceipt(claimIdx, job);
     if (!job) {
       // "No claimable job" is not "no work": a retry window or the running cap
       // can hide pending rows, so depth decides whether this store settles.
@@ -752,7 +784,11 @@ export async function processExtractionQueue(
   try {
     if (opts.isPaused?.()) return await releasePausedClaim();
     const snapshot = snapshotFromJob(job);
-    const out = await provider.extract(snapshot);
+    const receiptKey = checkpointIdentity(provider, snapshot);
+    const checkpoint = checkpointInput(provider, snapshot, previous);
+    const empty = !snapshot.messages && !snapshot.evidence?.items.length && !snapshot.summary &&
+      !snapshot.tools.length && !snapshot.files.length;
+    const out = checkpoint.reused || empty ? null : await provider.extract(checkpoint.input);
     // The provider may have returned after the workspace was disabled: release
     // the claim instead of staging an off-period memory.
     if (opts.isPaused?.()) return await releasePausedClaim();
@@ -776,15 +812,25 @@ export async function processExtractionQueue(
           if (leaseLost || !claimed.claimToken || !idx.extractionLeaseOwned(claimed.jobId, claimed.claimToken, checkedAt)) {
             throw new LeaseFencedError();
           }
-          if (final) {
+          if (checkpoint.reused) {
+            if (checkpoint.stagedAt) {
+              idx.driver.run("UPDATE stage1_outputs SET checkpoint_rank=2, checkpoint_source_event='session_end' WHERE rollout_key=? AND source_updated_at=? AND checkpoint_rank=1",
+                [rolloutKeyFor(snapshot), checkpoint.stagedAt]);
+            }
+          } else if (final) {
             if (opts.isPaused?.()) {
               pausedInside = true;
               return;
             }
-            staged = idx.stageUpsert({ ...final, sourceEvent: snapshot.sourceEvent });
+            staged = idx.stageUpsert({ ...final, sourceEvent: snapshot.sourceEvent, sessionStartedAt: snapshot.startedAt });
+            if (staged) attachEvidence(idx, final.rolloutKey, snapshot.evidence);
             idx.audit(staged ? "extract.staged" : "extract.stale", snapshot.host, `${final.rolloutKey} (${final.rolloutSlug})`);
           } else {
             idx.audit("extract.noop", snapshot.host, snapshot.sessionId || snapshot.workdir || "-");
+          }
+          if (snapshot.sourceEvent === "idle" && (!final || staged) && receiptKey === checkpointIdentity(provider, snapshot)) {
+            idx.driver.run("INSERT OR REPLACE INTO extraction_receipts(job_id,identity,staged_at,depth) VALUES (?,?,?,?)",
+              [claimed.jobId, receiptKey, final?.sourceUpdatedAt ?? null, checkpoint.depth]);
           }
           // Re-read the wall clock immediately before the fenced ack. If a very
           // slow SQLite write crossed the lease boundary, both the stage write
@@ -794,7 +840,7 @@ export async function processExtractionQueue(
           if (!idx.extractionComplete(claimed.jobId, completedAt, claimed.claimToken, pipelineConfig(root).retentionDays)) {
             throw new LeaseFencedError();
           }
-          idx.audit("extract.queue_complete", claimed.host, `${claimed.jobId} (${claimed.sourceEvent}; provider=${claimed.provider})`);
+          idx.audit("extract.queue_complete", claimed.host, `${claimed.jobId} (${claimed.sourceEvent}; provider=${claimed.provider}${checkpoint.reused ? "; reused=1" : ""})`);
         });
       }
     } finally {
@@ -919,6 +965,7 @@ export function parseExtractToolReply(
   fallback: Partial<Stage1Output>,
   report?: ExtractionPolicyReport,
   preferences?: { lines: string[]; cwd: string },
+  observations?: ReturnType<typeof observationReview>,
 ): Stage1Output | null {
   if (reply.finish === "error" || reply.finish === "aborted") {
     throw new ExtractReplyError("invalid", `extraction tool turn failed: ${reply.failure ?? reply.finish}`);
@@ -936,7 +983,7 @@ export function parseExtractToolReply(
   if (call.name === SKIP_EXTRACTION) {
     return null;
   }
-  if (call.name !== SAVE_EXTRACTION && !(preferences && call.name === SAVE_PREFERENCES.name)) {
+  if (call.name !== SAVE_EXTRACTION && !(preferences && call.name === SAVE_PREFERENCES.name) && call.name !== observations?.tool.name) {
     throw new ExtractReplyError("invalid", `invalid extraction reply: unknown tool ${call.name}`);
   }
   let value: unknown;
@@ -947,6 +994,10 @@ export function parseExtractToolReply(
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ExtractReplyError("invalid", "invalid extraction reply: expected an object argument");
+  }
+  if (observations && call.name === observations.tool.name) {
+    value = observations.fields(value);
+    if (!value) throw new ExtractReplyError("rejected","invalid observation references");
   }
   if (preferences && call.name === SAVE_PREFERENCES.name) {
     value = preferenceFields(value, preferences.lines, preferences.cwd);
@@ -1058,7 +1109,8 @@ export async function stageSession(
           skipped = true;
           return;
         }
-        applied = idx.stageUpsert({ ...final, sourceEvent: snapshot.sourceEvent });
+        applied = idx.stageUpsert({ ...final, sourceEvent: snapshot.sourceEvent, sessionStartedAt: snapshot.startedAt });
+        if (applied) attachEvidence(idx,final.rolloutKey,snapshot.evidence);
         idx.audit(applied ? "extract.staged" : "extract.stale", snapshot.host, `${final.rolloutKey} (${final.rolloutSlug})`);
       });
     }

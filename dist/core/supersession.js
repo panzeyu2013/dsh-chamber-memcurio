@@ -1,3 +1,4 @@
+import { incompatible, fingerprint } from "./fact-identity.js";
 import { citationLineFilename, parseBlockHeaderFlags, parseMemoryGroups } from "./capacity.js";
 import { rawSections } from "./phase2-review.js";
 export const supersededFactsSchema = {
@@ -59,9 +60,10 @@ export function checkSupersessions(proposed, input, next, skipped, review) {
             !Object.keys(link).every((key) => Object.hasOwn(supersededFactsSchema.items.properties, key)))
             return "invalid superseded_facts entry";
         const { previous_file: old, current_file: current, previous_fact, current_fact, previous_recap = previous_fact, previous_raw } = link;
+        const checkpoint = old === current && typeof old === "string" ? input.priorPreferences?.[old] : undefined;
         if (typeof old !== "string" || typeof current !== "string" || !input.pendingRollouts?.includes(current) ||
-            input.pendingRollouts.includes(old) || skips.has(current) ||
-            !(Date.parse(input.sourceTimes?.[old] ?? "") < Date.parse(input.sourceTimes?.[current] ?? ""))) {
+            (input.pendingRollouts.includes(old) && !checkpoint) || skips.has(current) ||
+            !(Date.parse(checkpoint?.revision ?? input.sourceTimes?.[old] ?? "") < Date.parse(input.sourceTimes?.[current] ?? ""))) {
             return "need a previously adopted source and a strictly newer, adopted pending source";
         }
         const oldRel = "rollout_summaries/" + old;
@@ -73,6 +75,11 @@ export function checkSupersessions(proposed, input, next, skipped, review) {
             return "quote single factual lines for superseded_facts";
         const prior = canonical(previous_fact);
         const updated = canonical(current_fact);
+        if (checkpoint && (!checkpoint.digests.includes(fingerprint(prior)) || canonical(previous_recap) !== prior ||
+            !input.workspace["rollout_summaries/" + current]?.startsWith("## User preferences\n")))
+            return "unverified prior checkpoint";
+        if (incompatible(prior, updated, input.workspace[oldRel]?.startsWith("## User preferences\n")))
+            return "different subject or property; retain independent rules";
         if (PROVISIONAL.test(updated))
             return "replacement must be a settled durable assertion";
         const matches = (text, fact) => text?.split("\n").some((line) => canonical(line) === fact);

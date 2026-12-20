@@ -1,3 +1,4 @@
+import { taskSections } from "./fact-identity.js";
 import { memoryVisibility } from "./visibility.js";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import { Index } from "./db.js";
@@ -294,6 +295,7 @@ export function resolveMemoryUsage(
   if (wholeMemory || memoRanges.length > 0) {
     const memory = readLenientText(root, "MEMORY.md").text;
     const parsed = parseMemoryBlocks(memory);
+    const lines = memory.split("\n");
     const touched: MemoryBlock[] = [];
     for (const block of parsed) {
       const hit = wholeMemory || memoRanges.some((range) => range.start <= block.endLine && range.end >= block.startLine);
@@ -306,9 +308,14 @@ export function resolveMemoryUsage(
         droppedBlocks += 1;
         continue;
       }
+      const sections = taskSections(lines.slice(block.startLine - 1, block.endLine).join("\n"));
+      const targeted = sections.filter(section => section.citations.length &&
+        memoRanges.some(range => range.start <= block.startLine + section.last - 1 &&
+          range.end >= block.startLine + section.first - 1));
+      const refsForRange = !wholeMemory && targeted.length ? targeted.flatMap(s => s.citations) : block.citations;
       blocks.push({
         key: blockKey(block),
-        refs: block.citations.slice(0, MAX_USAGE_REFS_PER_BLOCK).map((name) => `${ROLLOUT_REL_PREFIX}${name}`),
+        refs: refsForRange.slice(0, MAX_USAGE_REFS_PER_BLOCK).map((name) => `${ROLLOUT_REL_PREFIX}${name}`),
       });
     }
   }
@@ -441,7 +448,7 @@ export async function searchMemory(
      *  lexical and audits `search.backend_fallback`. */
     backend?: SearchBackendKind;
   } = {},
-): Promise<{ hits: MemoryHit[]; blocked: number; truncated?: boolean; degraded?: boolean }> {
+): Promise<{ hits: MemoryHit[]; blocked: number; truncated?: boolean; degraded?: boolean; disputed?: boolean }> {
   const limit = clampSearchTopK(topK);
   const hits: MemoryHit[] = [];
   let blocked = 0;
@@ -500,7 +507,7 @@ export async function searchMemory(
     distinctScore: number;
   }
   const groups = new Map<string, ScoredGroup>();
-  const { visible, historical } = memoryVisibility(root);
+  const { visible, historical, disputed } = memoryVisibility(root);
   for (const candidate of candidates) {
     if (!visible(candidate.rel, candidate.line, candidate.text)) continue;
     let score = 0;
@@ -607,7 +614,7 @@ export async function searchMemory(
   if (collection.skipped.length > 0) {
     await auditSearchSkips(root, collection.skipped);
   }
-  return { hits, blocked, ...(collection.truncated ? { truncated: true } : {}) };
+  return { hits, blocked, ...(disputed ? { disputed: true } : {}), ...(collection.truncated ? { truncated: true } : {}) };
 }
 
 /** Query terms: every word lowercased plus, for CJK-bearing words, its adjacent

@@ -45,6 +45,7 @@ export interface IntegrationSearchResult extends DegradedReadFace {
         exactTerms?: string;
     }>;
     blocked: number;
+    disputed?: boolean;
     truncated?: boolean;
 }
 /** Answer of {@link integrationList}: the healthy list shape plus the
@@ -66,6 +67,10 @@ export interface IntegrationContextResult extends DegradedReadFace {
 export interface IntegrationCiteResult extends DegradedReadFace {
     counted: string[];
 }
+/** The model needs primary evidence, not every duplicate locator or an
+ * uncalibrated ranking score. The integration API retains full telemetry. */
+export declare function searchToolPayload(result: IntegrationSearchResult): string;
+export declare function projectSearchHits(query: string, hits: readonly MemoryHit[]): IntegrationSearchResult["hits"];
 export declare function integrationSearch(root: string, query: string, topK?: number, options?: {
     trackUsage?: boolean;
     isPaused?: () => boolean;

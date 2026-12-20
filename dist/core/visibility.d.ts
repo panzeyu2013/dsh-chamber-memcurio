@@ -4,4 +4,5 @@ export declare function memoryVisibility(root: string): {
     visible: (rel: string, line: number, text: string) => boolean;
     historical: (rel: string, line: number) => boolean;
     filter: (rel: string, content: string, start?: number) => string;
+    disputed: boolean;
 };

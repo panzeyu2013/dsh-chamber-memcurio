@@ -38,6 +38,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { projectSearchHits, searchToolPayload } from "../src/api.js";
+import { estimateTokens as estimateWireTokens } from "../src/core/budget.js";
 import { Index } from "../src/core/db.js";
 import { renderHitBlock, renderStaticContext } from "../src/core/inject.js";
 import { ensureLayout, indexDb } from "../src/core/paths.js";
@@ -993,6 +995,8 @@ async function runRetrievalSuite(
   const details: Array<Record<string, unknown>> = [];
   const latencies: number[] = [];
   const hitTokenValues: number[] = [];
+  const wireBytes: number[] = [];
+  const wireEstimates: number[] = [];
   let staleTop1Count = 0;
   let retrievalWithKnownStaleAt5 = 0;
   let leakageCount = 0;
@@ -1054,6 +1058,11 @@ async function runRetrievalSuite(
         const hitTokens = estimateTokens(renderHitBlock(result.hits));
         unit.hitTokens = hitTokens;
         hitTokenValues.push(hitTokens);
+        // Preserve the historical preview series and measure the production
+        // tool serialization independently on exactly the same nonempty hits.
+        const wire = searchToolPayload({...result, hits:projectSearchHits(query.query,result.hits)});
+        wireBytes.push(Buffer.byteLength(wire));
+        wireEstimates.push(estimateWireTokens(wire));
       }
       units[query.id] = unit;
       details.push({
@@ -1085,6 +1094,10 @@ async function runRetrievalSuite(
       summaryTokens,
       hitTokensP50: percentile(hitTokenValues, 0.5),
       hitTokensP95: percentile(hitTokenValues, 0.95),
+      toolBytesP50: percentile(wireBytes,0.5),
+      toolBytesP95: percentile(wireBytes,0.95),
+      toolEstimatedTokensP50: percentile(wireEstimates,0.5),
+      toolEstimatedTokensP95: percentile(wireEstimates,0.95),
       latencyMsP50: percentile(latencies, 0.5),
       latencyMsP95: percentile(latencies, 0.95),
       queriesTotal: queries.length,
@@ -1744,6 +1757,10 @@ function renderMarkdown(report: EvalReport): string {
     for (const fixture of suite.fixtures) push(`- fixture ${fixture.path} · sha256 ${fixture.sha256.slice(0, 12)}… · ${fixture.units} units`);
     if (suite.baseline !== null) {
       push(`- baseline ${suite.baseline.path} · fixture match: ${suite.baseline.fixtureMatch ? "yes" : "NO (drift allowed)"}${suite.baseline.missing ? " · missing" : ""}`);
+    }
+    if (suite.metrics.toolBytesP50 !== undefined) {
+      const m = suite.metrics;
+      push(`- Nonempty search tool responses at P50/P95 use ${m.toolBytesP50}/${m.toolBytesP95} bytes and an estimated ${m.toolEstimatedTokensP50}/${m.toolEstimatedTokensP95} tokens. The historical hitTokens metric measures a shorter display preview.`);
     }
     const knownStale = suite.metrics.retrievalWithKnownStaleAt5;
     if (knownStale !== undefined) {

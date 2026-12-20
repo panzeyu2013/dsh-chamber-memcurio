@@ -88,6 +88,10 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
     changed.add(name);
   }
   for (const link of links) {
+    // The exact, cited, newly approved version can resume an older value.
+    // Only this source's digest is eligible, and only through a checked link.
+    const resumed = fingerprint(canonical(link.current_fact));
+    if (retired.get(link.current_file)?.delete(resumed)) changed.add(link.current_file);
     retire(link.previous_file, link.previous_fact);
     if (link.previous_recap) retire(link.previous_file, link.previous_recap);
     if (link.previous_raw) retire(link.previous_file, link.previous_raw);
@@ -130,6 +134,7 @@ export function planRevisions(idx: Index, notes: readonly AdHocNoteRow[], previo
         if (version?.invalidatedAt) continue;
         const revision = fingerprint(prior.content);
         superseded.push(prior.id + "@" + revision);
+        idx.driver.run("UPDATE memory_facts SET status='forgotten',ended_at=? WHERE source=? AND status='active'", [now,"note:"+prior.id]);
         const entry: NoteRevision = {
           id: prior.id, revision, appliedAt: version?.appliedAt ?? prior.createdAt,
           supersedes: version?.supersedes ?? [], invalidatedAt: now,

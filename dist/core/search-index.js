@@ -50,7 +50,8 @@ export const SEARCH_INDEX_META_KEY = "memory_fts_meta";
  *  rules change in a way that makes existing rows wrong: a persisted revision
  *  is only reusable when the meta was written by THIS version. 0 is a legacy
  *  index from before the field existed (rebuilt on first use). */
-export const SEARCH_INDEX_FORMAT = 2;
+export const SEARCH_INDEX_FORMAT = 3;
+const MANIFEST = "memory_fts_manifest";
 /** Bound on the rebuild transaction's write-lock wait. The build itself has a
  *  2s wall budget; a lock held by another writer must fail into the lexical
  *  fallback quickly instead of spending the 20s write budget per retry. */
@@ -236,7 +237,7 @@ function indexedSearchFiles(root) {
         }
         if (!stat.isFile())
             continue;
-        files.push({ rel, bytes: Number(stat.size), mtimeNs: stat.mtimeNs.toString() });
+        files.push({ rel, bytes: Number(stat.size), mtimeNs: stat.mtimeNs.toString() + "/" + stat.ctimeNs.toString() });
     }
     return files;
 }
@@ -260,6 +261,7 @@ function gatherSearchIndexRows(root, files, options, revision) {
             throw new SearchIndexBuildBudgetError(revision);
         }
     };
+    const stats = [];
     const rows = [];
     const skipped = [];
     let lineCount = 0;
@@ -288,6 +290,7 @@ function gatherSearchIndexRows(root, files, options, revision) {
         }
         scannedBytes += utf8ByteLength(text);
         const lines = text.split("\n");
+        const start = rows.length;
         for (let index = 0; index < lines.length; index += 1) {
             lineCount += 1;
             if ((lineCount & 2047) === 0)
@@ -312,8 +315,9 @@ function gatherSearchIndexRows(root, files, options, revision) {
                 grams: safe ? "" : grams,
             });
         }
+        stats.push({ ...file, lineCount: lines.length, rows: rows.length - start });
     }
-    return { rows, lineCount, skipped, truncated };
+    return { stats, rows, lineCount, skipped, truncated };
 }
 /** Persisted index statistics; a malformed/absent value forces a rebuild
  *  instead of trusting a half-written row. */
@@ -368,6 +372,43 @@ function indexIsCurrent(index, current, revision) {
     }
     return index.memoryFtsCount() === current.rows;
 }
+/** Use a delta only against a complete, verified base. Never reuse a
+ * partial index or change global budget ordering by skipping old files. */
+function indexDelta(index, files, current, options) {
+    if (options.force || !current || current.truncated || current.skipped.length ||
+        options.maxBytes !== undefined || options.maxLines !== undefined || options.maxFileBytes !== undefined ||
+        options.maxBuildMs !== undefined || !indexIsCurrent(index, current, current.revision) ||
+        files.reduce((sum, f) => sum + f.bytes, 0) > SEARCH_INDEX_BUDGET_BYTES)
+        return;
+    const manifest = index.metaGet(MANIFEST);
+    if (!manifest)
+        return;
+    try {
+        const stats = JSON.parse(manifest);
+        if (!Array.isArray(stats) || stats.some(f => !Number.isSafeInteger(f.rows) || f.rows < 0 ||
+            !Number.isSafeInteger(f.lineCount) || f.lineCount < f.rows) ||
+            searchIndexRevision(stats) !== current.revision ||
+            stats.reduce((sum, f) => sum + f.rows, 0) !== current.rows ||
+            stats.reduce((sum, f) => sum + f.lineCount, 0) !== current.lineCount)
+            return;
+        const old = new Map(stats.map(f => [f.rel, f]));
+        const retained = new Map();
+        const changed = files.filter(file => {
+            const prior = old.get(file.rel);
+            if (!prior || prior.mtimeNs !== file.mtimeNs || prior.bytes !== file.bytes)
+                return true;
+            retained.set(file.rel, prior);
+            return false;
+        });
+        const removed = stats.filter(f => !retained.has(f.rel)).map(f => f.rel);
+        if (removed.length > 128 || !retained.size)
+            return;
+        return { changed, removed, retained, revision: current.revision };
+    }
+    catch {
+        return;
+    }
+}
 function ensureWithIndex(index, root, options) {
     const definition = index.memoryFtsDefinition();
     if (definition === undefined) {
@@ -389,8 +430,24 @@ function ensureWithIndex(index, root, options) {
         throw new SearchIndexBuildBudgetError(revision);
     }
     let gathered;
+    let delta = indexDelta(index, files, current, options);
+    let retainedRows = 0;
     try {
-        gathered = gatherSearchIndexRows(root, files, options, revision);
+        gathered = gatherSearchIndexRows(root, delta?.changed ?? files, options, revision);
+        if (delta) {
+            const base = [...delta.retained.values()];
+            const lines = base.reduce((sum, f) => sum + f.lineCount, 0);
+            if (gathered.truncated || gathered.skipped.length || lines + gathered.lineCount > SEARCH_INDEX_BUDGET_LINES) {
+                delta = undefined;
+                gathered = gatherSearchIndexRows(root, files, options, revision);
+            }
+            else {
+                gathered.lineCount += lines;
+                retainedRows = base.reduce((sum, f) => sum + f.rows, 0);
+                const stats = new Map([...base, ...gathered.stats].map(f => [f.rel, f]));
+                gathered.stats = files.map(file => stats.get(file.rel));
+            }
+        }
     }
     catch (error) {
         if (error instanceof SearchIndexBuildBudgetError) {
@@ -403,7 +460,7 @@ function ensureWithIndex(index, root, options) {
         sanitizer: SANITIZER_RULES_VERSION,
         revision,
         lineCount: gathered.lineCount,
-        rows: gathered.rows.length,
+        rows: retainedRows + gathered.rows.length,
         builtAt: new Date().toISOString(),
         skipped: gathered.skipped.slice(0, MAX_SKIPPED_DETAILS),
         truncated: gathered.truncated,
@@ -427,7 +484,14 @@ function ensureWithIndex(index, root, options) {
                 return;
             }
         }
-        index.memoryFtsClear();
+        if (delta) {
+            if (!indexIsCurrent(index, readSearchIndexMeta(index), delta.revision))
+                throw new Error("concurrent FTS base revision change");
+            if (delta.removed.length)
+                index.driver.run("DELETE FROM memory_fts WHERE rel IN (" + delta.removed.map(() => "?").join(",") + ")", delta.removed);
+        }
+        else
+            index.memoryFtsClear();
         for (let offset = 0; offset < gathered.rows.length; offset += INSERT_CHUNK_ROWS) {
             index.memoryFtsInsert(gathered.rows.slice(offset, offset + INSERT_CHUNK_ROWS).map((row) => ({
                 rel: row.rel,
@@ -437,6 +501,12 @@ function ensureWithIndex(index, root, options) {
                 grams: row.blocked ? row.grams : searchIndexGrams(row.text),
             })));
         }
+        if (delta && index.memoryFtsCount() !== meta.rows)
+            throw new Error("incomplete incremental FTS update");
+        if (meta.truncated || meta.skipped.length)
+            index.metaDelete(MANIFEST);
+        else
+            index.metaSet(MANIFEST, JSON.stringify(gathered.stats));
         index.metaSet(SEARCH_INDEX_META_KEY, JSON.stringify(meta));
         index.metaSet(SEARCH_INDEX_BUILD_ABORTED_KEY, "");
         rebuilt = true;

@@ -1,3 +1,5 @@
+import { maskReview, reviewMasks } from "./facts.js";
+import { removeUnsupported } from "./fact-identity.js";
 import { INVALIDATED_AT, projectEvidence, purgeRetiredLines, retiredLines } from "./memory-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -110,11 +112,12 @@ injectBudgetTokens, options = {}) {
             }
             const currentRaw = beforeWorkspace["raw_memories.md"]?.content ?? "";
             const retired = retiredLines(idx);
+            const masks = reviewMasks(idx);
             const remainingRows = idx.stageList().filter((candidate) => candidate.rolloutKey !== rolloutKey &&
                 candidate.status !== "deleted" &&
                 rawContainsManagedRow(currentRaw, {
                     ...candidate,
-                    rawMemory: projectEvidence(retired, "rollout_summaries/" + candidate.artifactFilename, candidate.rawMemory),
+                    rawMemory: maskReview(masks, "rollout_summaries/" + candidate.artifactFilename, projectEvidence(retired, "rollout_summaries/" + candidate.artifactFilename, candidate.rawMemory)).trimEnd(),
                 }));
             // Truncate the projection at the workspace cap instead of throwing:
             // purge must succeed even when oversized rows exist (the read side
@@ -123,7 +126,7 @@ injectBudgetTokens, options = {}) {
             const remainingRaw = renderRawMemories(remainingRows, { truncate: true });
             afterWorkspace["raw_memories.md"] = {
                 present: true,
-                content: projectEvidence(retired, "raw_memories.md", remainingRaw),
+                content: maskReview(masks, "raw_memories.md", projectEvidence(retired, "raw_memories.md", remainingRaw)),
             };
             // Historical inputs include superseded facts and operations whose effects
             // the rule writer cannot reconstruct. Subtract from the published book.
@@ -137,7 +140,13 @@ injectBudgetTokens, options = {}) {
                 purgedRefs.add(legacyFilename);
             }
             const report = [];
-            const keptMemory = removeBlocksCitingOnly(currentMemory, purgedRefs, report);
+            const sources = new Map();
+            for (const [rel, file] of Object.entries(beforeWorkspace)) {
+                if (!rel.startsWith("rollout_summaries/") || !file.present)
+                    continue;
+                sources.set(rel.slice("rollout_summaries/".length), new Set((file.content ?? "").split("\n").map(line => line.trim().replace(/^[-*]\s+/, ""))));
+            }
+            const keptMemory = removeBlocksCitingOnly(removeUnsupported(currentMemory, purgedRefs, sources), purgedRefs, report);
             // A free-form summary has no complete provenance. Rebuild routing only.
             // An invalid or larger replacement must never fall back to the old text.
             const rebuilt = renderMinimalSummary(keptMemory, injectBudgetTokens);

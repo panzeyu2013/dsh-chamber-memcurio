@@ -126,6 +126,10 @@ export interface StatusResult {
         selected: number;
         deleted: number;
     };
+    facts?: {
+        versions: Record<string, number>;
+        oldestPendingAt: string | null;
+    };
     notes: {
         total: number;
         pending: number;

@@ -310,6 +310,7 @@ export interface DegradedReadFace {
 export interface IntegrationSearchResult extends DegradedReadFace {
   hits: Array<MemoryHit & { exactTerms?: string }>;
   blocked: number;
+  disputed?: boolean;
   truncated?: boolean;
 }
 
@@ -354,6 +355,22 @@ function degradedReadAnswer(path: string, lineOffset: number | undefined, reason
   };
 }
 
+/** The model needs primary evidence, not every duplicate locator or an
+ * uncalibrated ranking score. The integration API retains full telemetry. */
+export function searchToolPayload(result: IntegrationSearchResult): string {
+  const hits = result.hits.map(({score: _score, locators: _copies, ...hit}) => hit);
+  return JSON.stringify({ ...result, hits });
+}
+
+export function projectSearchHits(query: string, hits: readonly MemoryHit[]): IntegrationSearchResult["hits"] {
+  const safeQuery = redactSecrets(query).text;
+  return hits.map((hit) => {
+    const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
+    const exactTerms = exactTermCoverage(safeQuery, content);
+    return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
+  });
+}
+
 export async function integrationSearch(
   root: string,
   query: string,
@@ -361,7 +378,7 @@ export async function integrationSearch(
   options: { trackUsage?: boolean; isPaused?: () => boolean; backend?: "lexical" | "fts5" } = {},
 ): Promise<IntegrationSearchResult> {
   if (options.isPaused?.()) throw new Error("memcurio: memory is disabled for this workspace");
-  return withReadIndex(
+  return withReadIndex<IntegrationSearchResult>(
     root,
     async (index) => {
       const result = await searchMemory(root, query, topK, options);
@@ -369,12 +386,9 @@ export async function integrationSearch(
       const safeQuery = redactSecrets(query).text;
       auditReadFace(index, "integration.search", "-", `${safeQuery} -> ${result.hits.length} hits`);
       return {
-        hits: result.hits.map((hit) => {
-          const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
-          const exactTerms = exactTermCoverage(safeQuery, content);
-          return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
-        }),
+        hits: projectSearchHits(safeQuery, result.hits),
         blocked: result.blocked,
+        ...(result.disputed ? { disputed: true } : {}),
         // A per-call scan-budget cutoff is surfaced, not swallowed: the model can
         // narrow the query instead of trusting a silently partial answer.
         ...(result.truncated === undefined ? {} : { truncated: result.truncated }),

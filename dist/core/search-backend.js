@@ -110,6 +110,30 @@ async function collectLexical(root, query, budgets) {
         }
         return true;
     };
+    // Unapplied ad-hoc notes are searchable too: a note the agent just wrote must
+    // be findable before the next consolidation folds it into MEMORY.md (the
+    // workspace scan cannot see it — notes live outside searchableRels). They
+    // share the same per-call budgets, so a poisoned store cannot bypass them.
+    for (const note of await visibleNotes(root)) {
+        const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
+        const noteBytes = utf8ByteLength(note.content);
+        if (scannedBytes + noteBytes > budgets.maxScanBytes) {
+            skipped.push(`${noteRel} (scan budget ${String(scannedBytes)}B of ${String(budgets.maxScanBytes)}B)`);
+            scanCapped = true;
+            break;
+        }
+        if (timeBudgetExhausted()) {
+            skipped.push(`${noteRel} (time budget ${String(budgets.maxScanMs)}ms)`);
+            scanCapped = true;
+            break;
+        }
+        scannedBytes += noteBytes;
+        if (!scan(noteRel, note.content, true)) {
+            skipped.push(`${noteRel} (${capReason})`);
+            scanCapped = true;
+            break;
+        }
+    }
     for (const rel of searchableRels(listWorkspaceFiles(root))) {
         if (scanCapped)
             break;
@@ -153,30 +177,6 @@ async function collectLexical(root, query, budgets) {
         scannedBytes += fileBytes;
         if (!scan(rel, text, false)) {
             skipped.push(`${rel} (${capReason})`);
-            scanCapped = true;
-            break;
-        }
-    }
-    // Unapplied ad-hoc notes are searchable too: a note the agent just wrote must
-    // be findable before the next consolidation folds it into MEMORY.md (the
-    // workspace scan cannot see it — notes live outside searchableRels). They
-    // share the same per-call budgets, so a poisoned store cannot bypass them.
-    for (const note of scanCapped ? [] : await visibleNotes(root)) {
-        const noteRel = `extensions/ad_hoc/notes/${note.filename}`;
-        const noteBytes = utf8ByteLength(note.content);
-        if (scannedBytes + noteBytes > budgets.maxScanBytes) {
-            skipped.push(`${noteRel} (scan budget ${String(scannedBytes)}B of ${String(budgets.maxScanBytes)}B)`);
-            scanCapped = true;
-            break;
-        }
-        if (timeBudgetExhausted()) {
-            skipped.push(`${noteRel} (time budget ${String(budgets.maxScanMs)}ms)`);
-            scanCapped = true;
-            break;
-        }
-        scannedBytes += noteBytes;
-        if (!scan(noteRel, note.content, true)) {
-            skipped.push(`${noteRel} (${capReason})`);
             scanCapped = true;
             break;
         }

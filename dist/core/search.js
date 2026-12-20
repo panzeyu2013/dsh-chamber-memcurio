@@ -1,3 +1,4 @@
+import { taskSections } from "./fact-identity.js";
 import { memoryVisibility } from "./visibility.js";
 import { citationLineFilename, parseMemoryGroups } from "./capacity.js";
 import { Index } from "./db.js";
@@ -216,6 +217,7 @@ export function resolveMemoryUsage(root, locators, options = {}) {
     if (wholeMemory || memoRanges.length > 0) {
         const memory = readLenientText(root, "MEMORY.md").text;
         const parsed = parseMemoryBlocks(memory);
+        const lines = memory.split("\n");
         const touched = [];
         for (const block of parsed) {
             const hit = wholeMemory || memoRanges.some((range) => range.start <= block.endLine && range.end >= block.startLine);
@@ -228,9 +230,14 @@ export function resolveMemoryUsage(root, locators, options = {}) {
                 droppedBlocks += 1;
                 continue;
             }
+            const sections = taskSections(lines.slice(block.startLine - 1, block.endLine).join("\n"));
+            const targeted = sections.filter(section => section.citations.length &&
+                memoRanges.some(range => range.start <= block.startLine + section.last - 1 &&
+                    range.end >= block.startLine + section.first - 1));
+            const refsForRange = !wholeMemory && targeted.length ? targeted.flatMap(s => s.citations) : block.citations;
             blocks.push({
                 key: blockKey(block),
-                refs: block.citations.slice(0, MAX_USAGE_REFS_PER_BLOCK).map((name) => `${ROLLOUT_REL_PREFIX}${name}`),
+                refs: refsForRange.slice(0, MAX_USAGE_REFS_PER_BLOCK).map((name) => `${ROLLOUT_REL_PREFIX}${name}`),
             });
         }
     }
@@ -383,7 +390,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
     blocked = collection.blocked;
     const { candidates, documentFrequency, lineCount } = collection;
     const groups = new Map();
-    const { visible, historical } = memoryVisibility(root);
+    const { visible, historical, disputed } = memoryVisibility(root);
     for (const candidate of candidates) {
         if (!visible(candidate.rel, candidate.line, candidate.text))
             continue;
@@ -494,7 +501,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
     if (collection.skipped.length > 0) {
         await auditSearchSkips(root, collection.skipped);
     }
-    return { hits, blocked, ...(collection.truncated ? { truncated: true } : {}) };
+    return { hits, blocked, ...(disputed ? { disputed: true } : {}), ...(collection.truncated ? { truncated: true } : {}) };
 }
 /** Query terms: every word lowercased plus, for CJK-bearing words, its adjacent
  *  two-character CJK grams. The rule is EXACTLY the one the index gram builder

@@ -2,6 +2,17 @@ import { parseMemoryGroups } from "./capacity.js";
 /** Retained rows have already been reviewed. Bound the new rows by the
  * cost of reading every recap, independently of the size of raw_memories. */
 export function reviewBatch(rows, bytes) {
+    const pending = rows.filter(row => row.status === "pending");
+    const oldest = (a, b) => a.generatedAt.localeCompare(b.generatedAt) ||
+        a.sourceUpdatedAt.localeCompare(b.sourceUpdatedAt) || a.rolloutKey.localeCompare(b.rolloutKey);
+    // Keep compact reviews independent. Old ordinary work gets the next slot
+    // after a cooldown even under a continuous stream of preferences.
+    const preference = pending.filter(r => r.rolloutSlug === "user-preferences").sort(oldest)[0];
+    const aged = pending.filter(r => Date.parse(r.generatedAt) < Date.now() - 6 * 3600_000).sort(oldest)[0];
+    if (preference && !aged)
+        return rows.filter(r => r.status !== "pending" || r === preference);
+    if (pending.length > 16 || aged)
+        rows = [...rows].sort(oldest);
     let count = 0;
     return rows.filter((row) => {
         if (row.status !== "pending")
@@ -86,6 +97,8 @@ export class Phase2Review {
             if (!choices.some((range) => this.covers(range))) {
                 return "read the full recap or raw section before finishing: " + name;
             }
+            if (cited.has(name) && skips.has(name))
+                return "a revised citation cannot also be skipped: " + name;
             if (!cited.has(name) && !skips.has(name)) {
                 return "cite in the revised MEMORY.md or explicitly list in skipped_rollouts: " + name;
             }

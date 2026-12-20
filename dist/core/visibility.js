@@ -1,3 +1,7 @@
+import { splitRawSections } from "./phase2-review.js";
+import { disputedFacts } from "./facts.js";
+import { fingerprint, taskSections } from "./fact-identity.js";
+import { canonical } from "./supersession.js";
 import { citationLineFilename, parseBlockHeaderFlags, parseMemoryGroups } from "./capacity.js";
 import { readLenientText } from "./lenient.js";
 /** Explicit audit-only headings scope to their Markdown subtree. Ignore
@@ -48,6 +52,27 @@ export function memoryVisibility(root) {
         // Other files stay readable when the handbook cannot be parsed.
     }
     const audit = auditLines(book);
+    const { pending, rejected } = disputedFacts(root);
+    function withdrawn(source, text) {
+        const mask = rejected.get(source);
+        const dispute = pending.get(source);
+        if (!mask && !dispute)
+            return false;
+        const digest = fingerprint(canonical(text));
+        return mask?.has("*") || mask?.has(digest) || dispute?.has(digest);
+    }
+    if (pending.size || rejected.size) {
+        for (const group of parseMemoryGroups(book).groups) {
+            for (const task of taskSections(group.text)) {
+                const refs = task.citations.length ? task.citations : group.citations;
+                task.body.split("\n").forEach((line, i) => {
+                    if (/^\s*[-*]\s+/.test(line) && refs.length && refs.every(name => withdrawn(name, line))) {
+                        hidden.add(group.lineIndex + task.first + i);
+                    }
+                });
+            }
+        }
+    }
     if (audit.size || /^\s*stale:/im.test(book)) {
         for (const group of parseMemoryGroups(book).groups) {
             const { stale, pinned } = parseBlockHeaderFlags(group);
@@ -81,6 +106,10 @@ export function memoryVisibility(root) {
         return rel.startsWith("rollout_summaries/") && pinnedFiles.has(rel.slice("rollout_summaries/".length));
     }
     function visible(rel, line, text) {
+        if (pending.size && rel === "memory_summary.md")
+            return false;
+        if (rel.startsWith("rollout_summaries/") && withdrawn(rel.slice("rollout_summaries/".length), text))
+            return false;
         if (rel === "MEMORY.md")
             return !hidden.has(line) && !audit.has(line);
         if (rel.startsWith("rollout_summaries/"))
@@ -90,19 +119,18 @@ export function memoryVisibility(root) {
         return true;
     }
     function filter(rel, content, start = 1) {
-        if (!hidden.size && !archived.size && !audit.size)
+        if (!hidden.size && !archived.size && !audit.size && !pending.size && !rejected.size)
             return content;
-        let staleSection = false;
+        if (rel === "raw_memories.md" && start > 1 && (pending.size || rejected.size))
+            return "";
+        if (rel === "raw_memories.md") {
+            return splitRawSections(content).map(({ name, text }) => text.split("\n").map(line => (name && (obsolete.has(name) || withdrawn(name, line))) || staleText.has(line.trim()) ? "" : line).join("\n")).join("");
+        }
         return content.split("\n").map((text, i) => {
-            if (rel === "raw_memories.md" && text.startsWith("rollout_summary_file: ")) {
-                staleSection = obsolete.has(text.slice("rollout_summary_file: ".length).trim());
-            }
-            if (rel === "raw_memories.md" && text.startsWith("## Rollout "))
-                staleSection = false;
             if (historical(rel, start + i) && text.trim())
                 return "[historical] " + text;
-            return !staleSection && visible(rel, start + i, text) ? text : "";
+            return visible(rel, start + i, text) ? text : "";
         }).join("\n");
     }
-    return { visible, historical, filter };
+    return { visible, historical, filter, disputed: pending.size > 0 };
 }

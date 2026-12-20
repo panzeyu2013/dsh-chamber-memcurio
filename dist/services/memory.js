@@ -228,6 +228,10 @@ export function statusFromIndex(root, access, index) {
     const status = {
         root,
         ...counts,
+        facts: {
+            versions: Object.fromEntries(index.driver.all("SELECT status, count(*) AS n FROM memory_facts GROUP BY status").map(r => [r.status, r.n])),
+            oldestPendingAt: index.driver.get("SELECT MIN(generated_at) AS ts FROM stage1_outputs WHERE status='pending'")?.ts ?? null,
+        },
         notes: { ...counts.notes, deferred },
         capacity: capacityStatus(root),
         consolidation: {

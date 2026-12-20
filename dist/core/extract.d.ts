@@ -1,3 +1,4 @@
+import { observationReview } from "./observations.js";
 import { Index } from "./db.js";
 import type { AgentToolReply, LlmChannel, ToolSpec } from "./channel.js";
 export interface RolloutSnapshot {
@@ -21,6 +22,8 @@ export interface RolloutSnapshot {
 }
 export type EvidenceKind = "user" | "assistant" | "tool" | "summary" | "event";
 export interface EvidenceInput {
+    intact?: boolean;
+    incomplete?: boolean;
     /** Signals from bounding an oversized host message before queueing it. */
     capture?: {
         redacted: boolean;
@@ -32,6 +35,8 @@ export interface EvidenceInput {
     path?: string;
 }
 export interface EvidenceItem {
+    intact?: boolean;
+    incomplete?: boolean;
     kind: EvidenceKind;
     text?: string;
     name?: string;
@@ -73,6 +78,7 @@ export interface ExtractProvider {
         configured: boolean;
         reason?: string;
     };
+    readonly cacheIdentity?: string;
     /** null means the provider deliberately chose the no-op gate; provider
      * failures must reject so a durable queue can retry or dead-letter them. */
     extract(snapshot: RolloutSnapshot): Promise<Stage1Output | null>;
@@ -110,6 +116,7 @@ export declare class LlmExtractProvider implements ExtractProvider {
     /** Fire-and-forget notification: audit bookkeeping must never block, delay
      *  or fail the durable extraction path. */
     private notifyPolicyRepair;
+    get cacheIdentity(): string;
     get name(): string;
     availability(): {
         configured: boolean;
@@ -175,7 +182,7 @@ export interface ExtractionPolicyReport {
 export declare function parseExtractToolReply(reply: AgentToolReply, fallback: Partial<Stage1Output>, report?: ExtractionPolicyReport, preferences?: {
     lines: string[];
     cwd: string;
-}): Stage1Output | null;
+}, observations?: ReturnType<typeof observationReview>): Stage1Output | null;
 /** Run Phase 1 for one session: extract via the provider and stage the result
  *  in the state DB (never directly in the memory workspace — artifacts are
  *  synced by Phase 2). Returns the staged output, or null when the provider

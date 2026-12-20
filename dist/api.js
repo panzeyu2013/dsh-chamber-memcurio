@@ -212,6 +212,20 @@ function degradedReadAnswer(path, lineOffset, reason) {
         reason,
     };
 }
+/** The model needs primary evidence, not every duplicate locator or an
+ * uncalibrated ranking score. The integration API retains full telemetry. */
+export function searchToolPayload(result) {
+    const hits = result.hits.map(({ score: _score, locators: _copies, ...hit }) => hit);
+    return JSON.stringify({ ...result, hits });
+}
+export function projectSearchHits(query, hits) {
+    const safeQuery = redactSecrets(query).text;
+    return hits.map((hit) => {
+        const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
+        const exactTerms = exactTermCoverage(safeQuery, content);
+        return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
+    });
+}
 export async function integrationSearch(root, query, topK = 10, options = {}) {
     if (options.isPaused?.())
         throw new Error("memcurio: memory is disabled for this workspace");
@@ -222,12 +236,9 @@ export async function integrationSearch(root, query, topK = 10, options = {}) {
         const safeQuery = redactSecrets(query).text;
         auditReadFace(index, "integration.search", "-", `${safeQuery} -> ${result.hits.length} hits`);
         return {
-            hits: result.hits.map((hit) => {
-                const content = hit.content.length > 500 ? `${hit.content.slice(0, 500)}…` : hit.content;
-                const exactTerms = exactTermCoverage(safeQuery, content);
-                return { ...hit, content, ...(exactTerms ? { exactTerms } : {}) };
-            }),
+            hits: projectSearchHits(safeQuery, result.hits),
             blocked: result.blocked,
+            ...(result.disputed ? { disputed: true } : {}),
             // A per-call scan-budget cutoff is surfaced, not swallowed: the model can
             // narrow the query instead of trusting a silently partial answer.
             ...(result.truncated === undefined ? {} : { truncated: result.truncated }),

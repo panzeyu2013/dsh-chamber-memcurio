@@ -232,6 +232,7 @@ export { isPendingNote } from "../core/db.js";
 export interface StatusResult {
   root: string;
   stage1: { pending: number; selected: number; deleted: number };
+  facts?: { versions: Record<string,number>; oldestPendingAt: string | null };
   notes: { total: number; pending: number; deferred: number };
   extraction: { pending: number; processing: number; blocked: number; dead: number };
   auditCount: number;
@@ -394,6 +395,11 @@ export function statusFromIndex(root: string, access: StoreAccess, index: Index)
   const status: StatusResult = {
     root,
     ...counts,
+    facts: {
+      versions: Object.fromEntries(index.driver.all<{status:string; n:number}>(
+        "SELECT status, count(*) AS n FROM memory_facts GROUP BY status").map(r => [r.status,r.n])),
+      oldestPendingAt: index.driver.get<{ts:string | null}>("SELECT MIN(generated_at) AS ts FROM stage1_outputs WHERE status='pending'")?.ts ?? null,
+    },
     notes: { ...counts.notes, deferred },
     capacity: capacityStatus(root),
     consolidation: {

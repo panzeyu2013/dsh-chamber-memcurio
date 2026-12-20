@@ -1,3 +1,4 @@
+import type { PublishedPreferences } from "./facts.js";
 import { type Phase2Review } from "./phase2-review.js";
 /** The model owns the semantic decision. Only exact, attributed lines may
  * be retired. Distinct paraphrases require distinct supporting quotations. */
@@ -48,6 +49,7 @@ export declare function durableAssertion(value: unknown): value is string;
 interface ReviewInput {
     workspace: Record<string, string>;
     sourceTimes?: Record<string, string>;
+    priorPreferences?: PublishedPreferences;
     pendingRollouts?: string[];
 }
 /** Check twice: in the native tool (so the model can retry) and against the

@@ -7,7 +7,7 @@ export declare const SEARCH_INDEX_META_KEY = "memory_fts_meta";
  *  rules change in a way that makes existing rows wrong: a persisted revision
  *  is only reusable when the meta was written by THIS version. 0 is a legacy
  *  index from before the field existed (rebuilt on first use). */
-export declare const SEARCH_INDEX_FORMAT = 2;
+export declare const SEARCH_INDEX_FORMAT = 3;
 /** Byte/line ceilings for one build: the same order of magnitude as the
  *  per-call lexical scan budget, so one build can never scan the whole corpus. */
 export declare const SEARCH_INDEX_BUDGET_BYTES: number;

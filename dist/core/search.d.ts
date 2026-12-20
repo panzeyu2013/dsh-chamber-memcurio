@@ -144,4 +144,5 @@ export declare function searchMemory(root: string, query: string, topK: number, 
     blocked: number;
     truncated?: boolean;
     degraded?: boolean;
+    disputed?: boolean;
 }>;

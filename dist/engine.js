@@ -1598,11 +1598,8 @@ export class MemcurioAdapter {
                     idx.metaDelete(AUTO_CONSOLIDATE_KIND_KEY);
                     attempts = 0;
                 }
-                // Codex parity: the success cooldown is wall-clock and is NOT bypassed
-                // by pending volume or aging backlog. Only a user-requested note
-                // (remember/forget/update) may consolidate inside the cooldown — that
-                // is the plugin's explicit product promise and it is documented as a
-                // deliberate deviation from codex (which has no note urgency).
+                // Ordinary pending volume or age does not bypass a successful run’s
+                // cooldown. Explicit notes and typed user preferences are time-sensitive.
                 // Note urgency is BOUNDED: only a note created after the last
                 // successful consolidation may bypass the success cooldown. A note the
                 // model never consumed stays pending and must not turn every turn/end
@@ -1628,7 +1625,10 @@ export class MemcurioAdapter {
                     return !Number.isFinite(createdMs) || createdMs > lastMs;
                 });
                 const unconsumedRetry = Number.isFinite(noteRetryAtMs) && noteRetryReady && notes.some((note) => actionableNote(note));
-                const urgent = freshNote || unconsumedRetry;
+                // A bounded, user-attributed preference revision must not spend the next
+                // six hours behind a successful, unrelated batch. Failure backoff still applies.
+                const pendingPreference = usableChannel && idx.driver.get("SELECT 1 FROM stage1_outputs WHERE status='pending' AND rollout_slug='user-preferences' AND rollout_summary LIKE '## User preferences%' LIMIT 1");
+                const urgent = freshNote || unconsumedRetry || !!pendingPreference;
                 if (last !== undefined && !urgent) {
                     const elapsed = now - Date.parse(last);
                     if (Number.isFinite(elapsed) && elapsed < AUTO_CONSOLIDATE_COOLDOWN_MS) {
@@ -1754,7 +1754,7 @@ export class MemcurioAdapter {
                 }
             }
             const provider = usableChannel
-                ? new LlmLoopConsolidateProvider(undefined, usableChannel, cfg.consolidateRunBudgetMs, cfg.consolidatePromptBudgetBytes)
+                ? new LlmLoopConsolidateProvider(cfg.maxAgentSteps, usableChannel, cfg.consolidateRunBudgetMs, cfg.consolidatePromptBudgetBytes)
                 : new RuleConsolidateProvider();
             // Codex parity: a failed run leaves selection, notes and the baseline
             // untouched (no rule-provider commit), so the materialized workspace diff

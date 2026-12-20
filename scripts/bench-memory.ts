@@ -58,7 +58,20 @@ async function probe(count: number) {
       times.sort((a, b) => a - b);
       timings.push({ backend, coldMs, medianMs: times[4], maxMs: times[9], found, truncated });
     }
+    const churn = [];
+    const target = idx.stageList()[0];
+    if (!target) throw new Error("missing benchmark corpus");
+    for (let change = 0; change < 3; change++) {
+      const query = "NewVersion" + change + "end";
+      writeRolloutSummary(root, target.artifactFilename, target.rolloutSummary + "\n" + query + "\n");
+      for (const backend of ["lexical", "fts5"] as const) {
+        const timing = await measure(() => searchMemory(root, query, 5, { backend, trackUsage: false }));
+        const found = timing.value.hits.some(hit => hit.content.includes(query));
+        churn.push({ backend, ms: timing.ms, found, truncated: !!timing.value.truncated });
+      }
+    }
     console.log(JSON.stringify({
+      churn,
       count, bytes, snapshotMs: snapshot.ms, planMs: plan.ms, selected: plan.value.selected.length,
       timings, rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576),
       fallbacks: idx.auditRecent(100).filter((row) => row.action === "search.backend_fallback").length,
@@ -69,4 +82,4 @@ async function probe(count: number) {
   }
 }
 
-for (const size of [100, 1000]) await probe(size);
+for (const size of process.argv.includes("--large") ? [1000, 1000, 1000, 2500] : [100, 1000]) await probe(size);

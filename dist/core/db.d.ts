@@ -153,6 +153,7 @@ export declare class Index {
         rolloutSlug: string;
         sourceUpdatedAt: string;
         sourceEvent?: string;
+        sessionStartedAt?: string;
     }): boolean;
     /** Restore a validated backup row without resetting lifecycle/usage state.
      * Artifact identity is always re-derived from rolloutKey so a backup cannot
@@ -221,6 +222,7 @@ export declare class Index {
         rollout_key: string;
         artifact_filename: string | null;
     }[];
+    private removeFactSource;
     /** Bulk artifact-filename -> rollout_key resolution for the A3 keep-set: the
      *  handbook cites rollout_summaries/<file>.md, while retention prunes by
      *  rollout_key. Unknown filenames (hand-written or already pruned rows) are

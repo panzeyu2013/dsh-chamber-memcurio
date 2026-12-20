@@ -87,6 +87,7 @@ interface SessionRuntime {
      *  that was empty when the window opened stays open until its summary
      *  exists instead of stranding the summary (and its prompt-side guide). */
     staticInjected: boolean;
+    injectedFactEpoch?: string;
     /** A5 negative latch: fingerprint (size + content hash) of the summary file
      *  as last observed EMPTY. While the fingerprint is unchanged, the pre-step
      *  skips the repeated static rebuild an empty store used to run on every

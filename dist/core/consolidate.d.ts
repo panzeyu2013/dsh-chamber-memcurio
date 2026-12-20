@@ -1,3 +1,4 @@
+import { type PublishedPreferences } from "./facts.js";
 import { type SupersededFact } from "./supersession.js";
 import { Index } from "./db.js";
 import type { AdHocNoteRow } from "./db.js";
@@ -197,6 +198,7 @@ export declare function ownerDeadRecoveryOptions(recovery: GenerationRecoveryOpt
 export interface ConsolidateInput {
     /** Authoritative update times for prior selections and this review batch. */
     sourceTimes?: Record<string, string>;
+    priorPreferences?: PublishedPreferences;
     /** Artifact filenames requiring review in this transaction. */
     pendingRollouts?: string[];
     /** Exact ad-hoc bullet to replace when the deterministic writer owns it. */

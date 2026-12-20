@@ -6,6 +6,7 @@
 export interface LlmChannel {
     /** Stable identifier used in audits/reports (e.g. dsh). */
     readonly name: string;
+    readonly cacheIdentity?: string;
     /** One native tool-calling turn: the host sends provider tool schemas and
      *  returns the tool calls with provider-issued ids. Both worker paths use
      *  it — Phase-1 extraction (exactly one save_extraction/skip_extraction
