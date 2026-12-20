@@ -52,7 +52,7 @@ Harness 层          DeepSeek Harness（唯一宿主；Cordis 生命周期）
                                      #   security/ledger-<yyyy-mm>.jsonl（G4 安全动作哈希链，只增不改；+ .append.lock）＋ security-head.json（head 检查点：最新 seq/hash/count + updatedAt；0600、原子写）
 ```
 
-现状约束：cwd 由 MEMORY.md 块的 `applies_to: cwd=...` 承载，不使用命名空间（ns）、`§` 条目格式、INDEX.md、SESSION.md、COMPACT.md、USER.md。模型访问仅来自宿主注入的 `ctx.llm` 通道；`MEMCURIO_LLM_PROVIDER=none` 保留为 Phase-2 熔断门禁（`src/engine.ts`）。memcurio 只作为 DeepSeek Harness 的 Cordis 插件分发（仓库根单包 `@memcurio/dsh-plugin`），没有独立 CLI/MCP/HTTP LLM 通道。
+现状约束：cwd 由 MEMORY.md 块的 `applies_to: cwd=...` 承载，不使用命名空间（ns）、`§` 条目格式、INDEX.md、SESSION.md、COMPACT.md、USER.md。模型访问仅来自宿主注入的 `ctx.llm` 通道；`MEMCURIO_LLM_PROVIDER=none` 保留为 Phase-2 熔断门禁（`src/engine.ts`）。memcurio 只作为 DeepSeek Harness 的 Cordis 插件分发（仓库根单包 `@dsh-chamber/memcurio`），没有独立 CLI/MCP/HTTP LLM 通道。
 
 ### Workspace gate 元数据
 
@@ -143,7 +143,7 @@ docs/
 
 层例外（文档化）：`services/context.ts` 复用 `plugin/scope.ts` 的 `workspaceStoreRoot`——scope.ts 只依赖 node 内建（纯叶子、无 DSH 依赖、无环）；向 scope.ts 新增任何导入前须重新评估此例外。
 
-分发：仓库根即单一包 `@memcurio/dsh-plugin`（`cordis.patch.yml` 为 bundle manifest）。`bun run build`（tsc → dist/ + esbuild → `lib/client.js` loader 产物）后 `bun pm pack` 得到 tarball，`dsh plugin --profile <profile> add <tarball>` 装入 DSH profile 即完成安装；无其他分发面（无 bin、无 CLI/MCP 包）。
+分发：仓库根即单一包 `@dsh-chamber/memcurio`（`cordis.patch.yml` 为 bundle manifest）。`bun run build`（tsc → dist/ + esbuild → `lib/client.js` loader 产物）后 `bun pm pack` 得到 tarball，`dsh plugin --profile <profile> add <tarball>` 装入 DSH profile 即完成安装；无其他分发面（无 bin、无 CLI/MCP 包）。
 
 ## 数据流
 

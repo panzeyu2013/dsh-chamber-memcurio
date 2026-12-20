@@ -29,7 +29,7 @@
 ```
 DSH Web（浏览器）
 ┌──────────────────────────────────────────────────────┐
-│  client 半侧（@memcurio/dsh-plugin 的 dsh.client bundle）│
+│  client 半侧（@dsh-chamber/memcurio 的 dsh.client bundle）│
 │  记忆工作台：三面一轴 + 意图启动器 + 收藏层（纯 UI）        │
 └───────────────┬──────────────────────────────────────┘
                 │ ① 只读 introspection（RPC）＋ 事件推送 delta

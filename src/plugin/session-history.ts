@@ -18,7 +18,7 @@ function isInjection(event: SessionEvent | undefined): boolean {
   if (event?.type !== "user/message") return false;
   const source = event.data.source as { kind?: string; plugin?: string } | undefined;
   return source?.kind === MEMCURIO_MESSAGE_KIND ||
-    (source?.kind === "plugin" && source.plugin === "@memcurio/dsh-plugin");
+    (source?.kind === "plugin" && (source.plugin === "@dsh-chamber/memcurio" || source.plugin === "@memcurio/dsh-plugin"));
 }
 
 export function hasVisibleInjection(

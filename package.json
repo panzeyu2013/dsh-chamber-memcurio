@@ -1,17 +1,17 @@
 {
-  "name": "@memcurio/dsh-plugin",
+  "name": "@dsh-chamber/memcurio",
   "version": "0.0.18",
   "description": "Memory and context management plugin for the DeepSeek Harness (DSH)",
   "license": "MIT",
   "author": "memcurio contributors",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/panzeyu2013/memcurio.git"
+    "url": "git+https://github.com/panzeyu2013/dsh-chamber-memcurio.git"
   },
   "bugs": {
-    "url": "https://github.com/panzeyu2013/memcurio/issues"
+    "url": "https://github.com/panzeyu2013/dsh-chamber-memcurio/issues"
   },
-  "homepage": "https://github.com/panzeyu2013/memcurio#readme",
+  "homepage": "https://github.com/panzeyu2013/dsh-chamber-memcurio#readme",
   "keywords": [
     "memory",
     "context",

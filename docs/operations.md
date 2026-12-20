@@ -13,20 +13,20 @@
 
 ### 安装（Release tarball 或本地打包）
 
-开发者预览阶段未发布到 npm，统一从 Release tarball 或本地打包安装：
+源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
 ```bash
 # 方式一，安装适配 DSH 0.2 和 0.3 的 Release 包
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 
 # 方式二：从源码本地打包
-git clone https://github.com/panzeyu2013/memcurio
-cd memcurio
+git clone https://github.com/panzeyu2013/dsh-chamber-memcurio
+cd dsh-chamber-memcurio
 bun install --frozen-lockfile   # prepare 只校验提交制产物，不构建
 bun run build                   # tsc → dist/ + esbuild → lib/client.js（产物随仓库提交，CI 校验防漂移）
-bun pm pack                     # 生成 memcurio-dsh-plugin-0.0.18.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
+bun pm pack                     # 生成 dsh-chamber-memcurio-0.0.18.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
 ```
 
 bundle 清单（`cordis.patch.yml`）会自动把插件插入 profile，**不要手工复制配置行**。默认配置即 `scope: workspace`（按绝对工作区路径隔离存储）、`injectContext: true`（pre-step 注入）、`registerTools: true`（注册七个原生记忆工具）；记忆 UI 的 host 桥与同源传输（事件打标、快照、`/memcurio` 路由）**恒开且不是配置项**（v1.7 产品决定：没有必须关闭的场景）。
@@ -38,7 +38,7 @@ bundle 清单（`cordis.patch.yml`）会自动把插件插入 profile，**不要
 ```yaml
 - insert:
     - id: memcurio
-      name: '@memcurio/dsh-plugin'
+      name: '@dsh-chamber/memcurio'
       inject: [tools, llm, sessions]
       config:
         scope: workspace          # workspace | global
@@ -223,7 +223,7 @@ DSH plugins are Cordis modules with a package manifest and profile patch. Since 
 - Phase-1 extraction and Phase-2 consolidation reuse DSH's `ctx.llm` route. Phase 1 is one **native tool-calling** turn: the model calls `save_extraction` (payload) or `skip_extraction` (no-op), and no text protocol is parsed. Phase 2 is a **native tool-calling** agent loop: `list_files` / `read_file` / `write_file` / `finish` schemas are forwarded through the provider's tools field, tool results travel back as correlated tool-result messages, and the provider's reasoning content is replayed on each assistant turn (thinking-mode APIs reject a tool-call message that lost its reasoning_content). A host channel without a native tool-calling turn reports the run as incomplete and the deterministic rule provider takes over — there is no JSON-in-prose fallback. The latest `request/header` route is used unless `provider` and `model` are pinned in the `memcurio` entry config (resolved live from its volatile references).
 - Automatic Phase-2 consolidation (codex-style) is **demand-driven**: `turn/end` and the first live session of a store (bootstrap) call `maybeConsolidate`; the dormant-store sweep drains Phase-1 work only and no detached retry timer exists, so an idle process issues no model calls. It is store-scoped: neither the session-retire abort nor the 30s retire budget schedules or cancels it. Its inputs (`raw_memories.md` + rollout summaries) are synced to disk before the provider runs, so the agent and provenance validation share one view; the workspace diff is exposed to the agent as the virtual `phase2_workspace_diff.md` index (never inlined into the prompt): artifact bodies (raw memories, rollout summaries) stay on disk for budgeted paged reads while editable documents keep their inline diff, and the index is capped at min(4 MiB, the per-run read budget minus the reserved share) so it is always fully readable. A failed model run commits nothing and writes a 1h `retry_at`; the next user-activity trigger retries. Host/caller aborts are recorded as `consolidate.auto_aborted` and never arm the backoff; the deterministic rule provider runs only when no model route is available. The per-call 120s cap is gone: the host idle watchdog bounds a stalled stream and a 30-minute `consolidateRunBudgetMs` bounds one run.
 - The first live session of a store now also runs one demand-driven Phase-2 trigger (bootstrap) after the recovery drain, so the store's retention prune and first consolidation happen at session start — the same point codex's startup pipeline runs. Host/caller aborts (`session retired`, plugin unload) are recorded as `consolidate.auto_aborted` and never arm the failure backoff; a missing model route is a waiting state (`consolidate.auto_unavailable`), not a failure. Worker calls carry no plugin wall clock: liveness comes from the host idle watchdog (pi-ai default 300 s, route-configurable) and the per-run `consolidateRunBudgetMs`; the extraction job lease is renewed while a call streams.
-- Operator revive: dead-lettered extraction jobs can be requeued through the `@memcurio/dsh-plugin/api` entry (`integrationRequeueDeadExtractions(root, jobId?)`), which audits `extract.requeued`; the plugin itself never revives them automatically.
+- Operator revive: dead-lettered extraction jobs can be requeued through the `@dsh-chamber/memcurio/api` entry (`integrationRequeueDeadExtractions(root, jobId?)`), which audits `extract.requeued`; the plugin itself never revives them automatically.
 - **Consolidation pause and manual reset.** Three consecutive failed autonomous runs with no newer input pause the automatic trigger and audit `consolidate.auto_exhausted` once (the counter lives in the store meta as `consolidation_auto_attempts`; a note or stage row created **after** the last failure resets it). While paused, the run itself writes nothing: the store keeps serving its last good summary (the retention prune and the Phase-1 drain are independent of it). A pause is bounded: after six hours one probe is allowed (`consolidate.auto_reprobe`), so a manual repair or a new build recovers without touching the store. To resume immediately, fix the cause (the audit row names it) and delete `consolidation_auto_attempts`, `consolidation_auto_failed`, `consolidation_auto_retry_at`, `consolidation_auto_kind` and `consolidation_auto_exhausted` from `index.sqlite`'s `meta` table; the next user-activity trigger still has to clear the normal 6h success cooldown and any `retry_at` deadline. `consolidation()` and `integrationStatus` expose `paused`.
 - Per-store recovery drains run for the first live session of a store and, independently, a bounded periodic sweep drains dormant stores once a worker route is known — so crash recovery covers every workspace, not only the one that happens to open a session. Sessions restored from disk replay their event log — including `tool/call` + `tool/result` telemetry — so pre-restart activity is not lost.
 
@@ -363,10 +363,10 @@ DSH `0.2.2-rc.3` is the lowest sampled host. The host renders appended context m
 ### Current release vehicle
 
 - **Tag-driven GitHub Release** shipping the packed
-  `memcurio-dsh-plugin-<version>.tgz` (+ `.sha256` sidecar) as the asset.
+  `dsh-chamber-memcurio-<version>.tgz` (+ `.sha256` sidecar) as the asset.
   Install per instance:
-  `dsh plugin --profile <profile> add https://github.com/<owner>/memcurio/releases/download/v<version>/memcurio-dsh-plugin-<version>.tgz`
-  (or `add file:./memcurio-dsh-plugin-<version>.tgz` after a local pack).
+  `dsh plugin --profile <profile> add https://github.com/<owner>/dsh-chamber-memcurio/releases/download/v<version>/dsh-chamber-memcurio-<version>.tgz`
+  (or `add file:./dsh-chamber-memcurio-<version>.tgz` after a local pack).
 - **npm publishing is prepared but disabled**: `publishConfig.access: public`
   is set; the release workflow keeps the `npm publish` step commented out
   with a comment block explaining the re-enable path (add the `NPM_TOKEN`
@@ -418,7 +418,7 @@ bun run check:full --profile # includes Node smoke and deterministic evals on th
 bun run test:durability     # real filesystem and production lock timeouts
 git diff --exit-code -- dist/ lib/
 bun pm pack --dry-run       # tarball content dry-run
-bun run pack:tgz            # → .smoke/memcurio-dsh-plugin-<version>.tgz (dist + lib/client.js)
+bun run pack:tgz            # → .smoke/dsh-chamber-memcurio-<version>.tgz (dist + lib/client.js)
 node scripts/release-notes.mjs <version> --out /tmp/release-notes.md   # dated section, else [Unreleased]
 ```
 

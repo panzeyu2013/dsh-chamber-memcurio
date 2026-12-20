@@ -6,7 +6,7 @@
 
 English · [简体中文](../README.md)
 
-**memcurio gives DeepSeek Harness (DSH) a durable memory of your workspace, across sessions.** It is a DSH-native Cordis plugin (this repository is the single deliverable package `@memcurio/dsh-plugin`): it turns the harness's own session lifecycle into persistent, workspace-scoped memories, injects them back into the agent loop, and registers seven native memory tools plus the browser half.
+**memcurio gives DeepSeek Harness (DSH) a durable memory of your workspace, across sessions.** It is a DSH-native Cordis plugin (this repository is the single deliverable package `@dsh-chamber/memcurio`): it turns the harness's own session lifecycle into persistent, workspace-scoped memories, injects them back into the agent loop, and registers seven native memory tools plus the browser half.
 
 **No extra model credentials, no background daemon, no vector database** — model access runs exclusively over the harness's own `ctx.llm` route. The engine core has zero runtime dependencies (`node:sqlite`); the only runtime dependency is the schemastery schema library used by the config surface.
 
@@ -68,21 +68,21 @@ Full detail: [architecture.md](architecture.md); behavior contract: [contract.md
 
 The development build targets [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-rc.4 require `^24.22.3 || >=26.13.1`.
 
-Install the release tarball below and restart the instance. Existing v12 memory stores require no migration.
+Source builds now register as `@dsh-chamber/memcurio`. The original v0.0.18 tarball below uses `@memcurio/dsh-plugin`. Remove the old package before switching and restart the instance. Existing v12 memory stores require no migration.
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 Building from source (development):
 
 ```bash
-git clone https://github.com/panzeyu2013/memcurio && cd memcurio
+git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js (artifacts committed; CI guards drift)
-bun pm pack            # → memcurio-dsh-plugin-0.0.18.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.0.18.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
 ```
 
 `cordis.patch.yml` inserts the plugin into the profile automatically with defaults `scope: workspace` / `injectContext: true` / `registerTools: true`; do not hand-edit the config.

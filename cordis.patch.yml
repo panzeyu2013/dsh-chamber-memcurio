@@ -1,6 +1,6 @@
 - insert:
     - id: memcurio
-      name: '@memcurio/dsh-plugin'
+      name: '@dsh-chamber/memcurio'
       inject: [tools, llm, sessions]
       config:
         scope: workspace

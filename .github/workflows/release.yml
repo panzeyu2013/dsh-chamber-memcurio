@@ -25,10 +25,10 @@ name: Release
 #   verifier runs inside the gate (chamber supply-chain norm).
 #
 # ⚠ npm publishing is TEMPORARILY DISABLED — releases ship the packed
-# `memcurio-dsh-plugin-<version>.tgz` as the GitHub Release asset; users
+# `dsh-chamber-memcurio-<version>.tgz` as the GitHub Release asset; users
 # install it directly, e.g.:
 #   dsh plugin --profile <profile> add \
-#     https://github.com/<owner>/memcurio/releases/download/v<version>/memcurio-dsh-plugin-<version>.tgz
+#     https://github.com/<owner>/dsh-chamber-memcurio/releases/download/v<version>/dsh-chamber-memcurio-<version>.tgz
 # To re-enable npm publishing later: uncomment the "Publish to npm" step,
 # add the repository secret NPM_TOKEN, and restore `id-token: write` in
 # `permissions` when using `--provenance`.
@@ -206,8 +206,8 @@ jobs:
           mkdir -p .smoke/release
           bun pm pack --destination .smoke/release --ignore-scripts
           cd .smoke/release
-          sha256sum memcurio-dsh-plugin-*.tgz > memcurio-dsh-plugin-${{ env.PKG_VERSION }}.tgz.sha256
-          cat memcurio-dsh-plugin-${{ env.PKG_VERSION }}.tgz.sha256
+          sha256sum dsh-chamber-memcurio-*.tgz > dsh-chamber-memcurio-${{ env.PKG_VERSION }}.tgz.sha256
+          cat dsh-chamber-memcurio-${{ env.PKG_VERSION }}.tgz.sha256
 
       # A published release for this version is a hard stop; only stale
       # drafts from an aborted run are deleted first.
@@ -276,6 +276,6 @@ jobs:
       - name: Attach packed tarball artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: memcurio-dsh-plugin-tgz
+          name: dsh-chamber-memcurio-tgz
           path: .smoke/release/*.tgz*
           if-no-files-found: error

@@ -305,10 +305,10 @@ async function probeVersion(options: Options): Promise<void> {
     dependencies?: Record<string, string>;
     dsh?: { profile?: { bundles?: string[] } };
   };
-  assert(profileManifest.dependencies?.["@memcurio/dsh-plugin"] !== undefined, "profile package.json has no @memcurio/dsh-plugin dependency");
+  assert(profileManifest.dependencies?.["@dsh-chamber/memcurio"] !== undefined, "profile package.json has no @dsh-chamber/memcurio dependency");
   assert(
-    profileManifest.dsh?.profile?.bundles?.includes("@memcurio/dsh-plugin") === true,
-    "profile bundles did not adopt @memcurio/dsh-plugin",
+    profileManifest.dsh?.profile?.bundles?.includes("@dsh-chamber/memcurio") === true,
+    "profile bundles did not adopt @dsh-chamber/memcurio",
   );
 
   step("install the host bundles");
@@ -325,7 +325,7 @@ async function probeVersion(options: Options): Promise<void> {
 
   // Materializing the host can replace the tarball with a stale cached copy.
   step("verify the installed artifact matches the packed tree");
-  const installed = join(profileDir, "node_modules", "@memcurio", "dsh-plugin");
+  const installed = join(profileDir, "node_modules", "@dsh-chamber", "memcurio");
   const payloadDigest = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
   for (const file of ["dist/plugin/index.js", "dist/plugin/session-history.js", "dist/plugin/settings.js", "dist/api.js", "lib/client.js"]) {
     assert(
@@ -337,7 +337,7 @@ async function probeVersion(options: Options): Promise<void> {
   step("compose the profile");
   const composed = run(node, [dshBin, "--profile", "probe", "--dump-config"], { cwd: cliDir, env });
   assert(composed.includes("id: memcurio"), "composed tree has no memcurio row");
-  assert(composed.includes("@memcurio/dsh-plugin"), "composed tree lost the package name");
+  assert(composed.includes("@dsh-chamber/memcurio"), "composed tree lost the package name");
   assert(/id: tool-(executor|registry)-native\b/.test(composed), "host composition has no native tool registry or executor");
 
   // The routes below prove the product boots; they cannot see the settings
@@ -379,7 +379,7 @@ async function probeVersion(options: Options): Promise<void> {
     const root = http(port, `/?token=${token}`, ["-c", jar, "-b", jar, "-L"], indexHtml);
     assert(root === "200", `web root answered ${root}, expected 200`);
     const html = readFileSync(indexHtml, "utf8");
-    assert(html.includes("@memcurio/dsh-plugin/client.js"), "boot payload does not register @memcurio/dsh-plugin/client.js");
+    assert(html.includes("@dsh-chamber/memcurio/client.js"), "boot payload does not register @dsh-chamber/memcurio/client.js");
 
     // A 403 alone cannot prove the token check ran: the transport rejects
     // before dispatch, so an always-403 handler would also pass. Prove the
@@ -423,7 +423,7 @@ async function probeVersion(options: Options): Promise<void> {
 
     // Registration alone does not prove the bundle is served: fetch the
     // revisioned plugin bundle from the boot payload and check its content.
-    const href = /href="(plugins\/\?\?[^"]*@memcurio\/dsh-plugin\/client\.js[^"]*)"/.exec(html)?.[1];
+    const href = /href="(plugins\/\?\?[^"]*@dsh-chamber\/memcurio\/client\.js[^"]*)"/.exec(html)?.[1];
     assert(href !== undefined, "index.html carries no client bundle link");
     const bundleFile = join(options.work, "client-bundle.js");
     const bundleStatus = http(port, `/${href.replaceAll("&amp;", "&")}`, ["-c", jar, "-b", jar], bundleFile);

@@ -1,5 +1,5 @@
 /**
- * Browser half of `@memcurio/dsh-plugin`.
+ * Browser half of `@dsh-chamber/memcurio`.
  *
  * Two surfaces ship from this entry:
  *

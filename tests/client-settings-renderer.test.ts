@@ -82,7 +82,7 @@ async function captureRegistrations(): Promise<{ registrations: CapturedRegistra
   reflect.provide("uiSession", {
     adapter: { current: { getSnapshot: () => ({ key: undefined }), subscribe: () => () => undefined } },
   });
-  const shipped = bundle("@memcurio/dsh-plugin", "lib/client.js");
+  const shipped = bundle("@dsh-chamber/memcurio", "lib/client.js");
   const shippedExports = shipped.exports as { inject: string[]; apply: (ctx: Context) => void };
   const fiber = ctx.plugin({ name: shipped.id, inject: shippedExports.inject, apply: shippedExports.apply });
   await fiber;

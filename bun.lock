@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@memcurio/dsh-plugin",
+      "name": "@dsh-chamber/memcurio",
       "dependencies": {
         "@deepseek-ai/schemastery": "~3.20.1",
       },

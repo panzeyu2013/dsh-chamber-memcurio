@@ -477,7 +477,7 @@ provider/model 目录、默认模型、composer 的会话路由，都由 DSH 其
   - 获得官方的页面标题/面包屑/插件图标，不再需要 settings.action 探针和书页 mask；
   - 删除 nav-mark.ts 及其全局监听；
   - 和 Shell / Web search / Subagent / Agent loop 的配置页一致。
-- 代价：发现路径从「Settings -> 记忆」变成「Plugins -> 找到 memcurio -> Configure」；需要在 Plugins 页给一个 view: summary 的一句话，并确认 row id（@memcurio/dsh-plugin#memcurio）。这是一个产品决策，不建议和本次交互重构混在一个 PR 里。
+- 代价：发现路径从「Settings -> 记忆」变成「Plugins -> 找到 memcurio -> Configure」；需要在 Plugins 页给一个 view: summary 的一句话，并确认 row id（@dsh-chamber/memcurio#memcurio）。这是一个产品决策，不建议和本次交互重构混在一个 PR 里。
 
 ---
 

@@ -1,4 +1,4 @@
-# @memcurio/dsh-plugin — browser client half
+# @dsh-chamber/memcurio — browser client half
 
 The browser half ships from `client/entry.ts` as the `dsh.client` bundle
 (`lib/client.js`). It registers the `memcurio` Settings section, the memory

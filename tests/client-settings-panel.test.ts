@@ -101,7 +101,7 @@ describe("shipped browser bundle", () => {
     const code = readFileSync(join(import.meta.dir, "..", "lib", "client.js"), "utf8");
     const loaded = loadBundleThroughLoader(code);
     expect(loaded).toHaveLength(1);
-    expect(loaded[0]?.id).toBe("@memcurio/dsh-plugin");
+    expect(loaded[0]?.id).toBe("@dsh-chamber/memcurio");
     expect(typeof loaded[0]?.exports.apply).toBe("function");
     expect(loaded[0]?.exports.inject).toEqual(["slots", "locale", "configForms", "uiSession"]);
   });

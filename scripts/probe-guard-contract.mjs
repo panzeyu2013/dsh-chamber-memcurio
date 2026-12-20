@@ -11,7 +11,7 @@
  */
 import { Context } from "@deepseek-ai/cordis";
 
-import { guardConfigResolution } from "./node_modules/@memcurio/dsh-plugin/dist/plugin/settings.js";
+import { guardConfigResolution } from "./node_modules/@dsh-chamber/memcurio/dist/plugin/settings.js";
 
 const root = new Context();
 const fiber = await root.plugin(

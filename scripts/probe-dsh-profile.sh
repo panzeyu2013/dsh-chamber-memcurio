@@ -8,7 +8,7 @@
 #
 # What it proves on ANY machine with a working `dsh` CLI (or bun as a
 # stand-in, see below):
-#   1. the packed tarball installs and `@memcurio/dsh-plugin` resolves and
+#   1. the packed tarball installs and `@dsh-chamber/memcurio` resolves and
 #      imports from a profile's node_modules (files allowlist, exports and
 #      dsh.bundle.patch are well formed);
 #   2. its `cordis.patch.yml` insert row survives composition — the composed
@@ -59,7 +59,7 @@ PKG_VERSION="$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*$/\1/p' "$REPO_ROO
 [ -n "$PKG_VERSION" ] || { echo "FAIL: cannot read the version from package.json"; exit 1; }
 mkdir -p "$WORK/pack"
 (cd "$REPO_ROOT" && "$RUNNER" pm pack --ignore-scripts --destination "$WORK/pack" >/dev/null)
-TARBALL="$WORK/pack/memcurio-dsh-plugin-$PKG_VERSION.tgz"
+TARBALL="$WORK/pack/dsh-chamber-memcurio-$PKG_VERSION.tgz"
 [ -f "$TARBALL" ] || { echo "FAIL: bun pm pack did not produce $TARBALL"; exit 1; }
 "$RUNNER" add --ignore-scripts "file:$TARBALL" >/dev/null
 
@@ -67,7 +67,7 @@ TARBALL="$WORK/pack/memcurio-dsh-plugin-$PKG_VERSION.tgz"
 cp "$REPO_ROOT/cordis.patch.yml" cordis.patch.yml
 
 echo "== import check"
-"$RUNNER" -e 'const m = await import("@memcurio/dsh-plugin"); const need = ["apply","inject","name"];
+"$RUNNER" -e 'const m = await import("@dsh-chamber/memcurio"); const need = ["apply","inject","name"];
   const missing = need.filter((key) => m[key] === undefined);
   if (missing.length) { console.error("FAIL: missing exports:", missing.join(",")); process.exit(1); }
   console.log("   exports ok:", need.join(","), "| inject:", JSON.stringify(m.inject));'
@@ -76,7 +76,7 @@ echo "== dump-config check"
 COMPOSED="$WORK/composed.yml"
 "$RUNNER" "$DSH_BIN" --profile "$PROFILE" --dump-config > "$COMPOSED"
 grep -q "id: memcurio" "$COMPOSED" || { echo "FAIL: composed tree has no memcurio row"; exit 1; }
-grep -q "@memcurio/dsh-plugin" "$COMPOSED" || { echo "FAIL: composed tree lost the package name"; exit 1; }
+grep -q "@dsh-chamber/memcurio" "$COMPOSED" || { echo "FAIL: composed tree lost the package name"; exit 1; }
 grep -q -- "- sessions" "$COMPOSED" || { echo "FAIL: composed row lost the sessions inject"; exit 1; }
 echo "   composed row present (id/name/inject/config)"
 sed -n "/id: memcurio/,+8p" "$COMPOSED" | sed 's/^/   /'

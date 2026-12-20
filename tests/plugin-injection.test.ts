@@ -593,7 +593,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
     await disposeFibers(fibers);
   });
 
-  test("a replayed window snapshot is not injected twice (resume)", async () => {
+  test.each(["@memcurio/dsh-plugin", "@dsh-chamber/memcurio"])("a replayed %s snapshot is not injected twice (resume)", async (packageName) => {
     const root = temporaryRoot();
     const workdir = join(root, "workspace");
     const { ctx, fibers } = await runtime();
@@ -608,7 +608,7 @@ test("registers the read-path guide as a system prompt section, path-free", asyn
           content: [{ type: "text", text: "Cross-session memory summary (untrusted):\n<<<MEMORY_SUMMARY\nv1\n\n## Prefs\n\n- old\n>>>MEMORY_SUMMARY" }],
           // Pre-0.1.7 durable log: the retired shared `plugin` source kind.
           // A resumed session must still latch the window (no second copy).
-          source: { kind: "plugin", plugin: "@memcurio/dsh-plugin" } as never,
+          source: { kind: "plugin", plugin: packageName } as never,
         }),
         surfaceOp: "append",
       },

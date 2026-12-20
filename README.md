@@ -6,7 +6,7 @@
 
 [English](docs/README.en.md) · 简体中文
 
-**memcurio 让 DeepSeek Harness（DSH）跨会话记住你的工作区。** 它是一个 DSH 原生 Cordis 插件（本仓库即唯一交付物 `@memcurio/dsh-plugin`）：把宿主自己的会话生命周期变成持久、按工作区隔离的记忆，按需注入回 agent loop，注册七个原生记忆工具，并随包发布浏览器半侧。
+**memcurio 让 DeepSeek Harness（DSH）跨会话记住你的工作区。** 它是一个 DSH 原生 Cordis 插件（本仓库即唯一交付物 `@dsh-chamber/memcurio`）：把宿主自己的会话生命周期变成持久、按工作区隔离的记忆，按需注入回 agent loop，注册七个原生记忆工具，并随包发布浏览器半侧。
 
 **不需要额外模型凭据，没有后台 daemon，没有向量数据库**——模型访问走宿主自己的 `ctx.llm` 路由，引擎核心零运行时依赖（`node:sqlite`），唯一运行时依赖是配置面用的 schemastery。
 
@@ -65,21 +65,23 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 当前源码的开发与验收基准为 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha 与 0.3.0-rc.4 需要 `^24.22.3 || >=26.13.1`。
 
+源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
+
 安装以下 Release 包后重启对应实例，已有 v12 记忆库可直接使用。
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 ```
 
 从源码构建（开发用）：
 
 ```bash
-git clone https://github.com/panzeyu2013/memcurio && cd memcurio
+git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js（产物已提交，CI 校验不漂移）
-bun pm pack            # → memcurio-dsh-plugin-0.0.18.tgz
-dsh plugin --profile <profile> add ./memcurio-dsh-plugin-0.0.18.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.0.18.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
 ```
 
 `cordis.patch.yml` 会把插件自动插入 profile，默认 `scope: workspace` / `injectContext: true` / `registerTools: true`，无需手改配置。
