@@ -102,14 +102,16 @@ function decodeWhole(buffer: Buffer): string {
  * Files at or below `fullBytes` (default: the strict 1 MiB limit) are returned
  * whole. A bigger file is served as a bounded head+tail with an explicit
  * marker and `truncated: true`; callers that only inject a small budget keep
- * their head and their newest tail instead of failing the step. A missing file
+ * their head and their newest tail instead of failing the step. With
+ * `prefixOnly` the first `fullBytes` are returned without a marker or tail,
+ * preserving line numbers for the bounded line scanner. A missing file
  * reads as an empty, non-truncated value (same contract as
  * `readWorkspaceText`); a directory or unreadable path still throws.
  */
 export function readLenientText(
   root: string,
   rel: string,
-  options: { fullBytes?: number; headBytes?: number; tailBytes?: number } = {},
+  options: { fullBytes?: number; headBytes?: number; tailBytes?: number; prefixOnly?: boolean } = {},
 ): LenientTextRead {
   const stat = lenientFileStat(root, rel);
   if (!stat.exists) {
@@ -122,11 +124,11 @@ export function readLenientText(
   const path = resolveWorkspacePath(root, assertWorkspaceRel(rel));
   const fd = openSync(path, "r");
   try {
-    if (stat.bytes <= fullBytes) {
+    if (stat.bytes <= fullBytes || options.prefixOnly) {
       return {
-        text: decodeWhole(readRange(fd, stat.bytes, 0)),
+        text: decodeWhole(readRange(fd, Math.min(stat.bytes, fullBytes), 0)),
         bytes: stat.bytes,
-        truncated: false,
+        truncated: stat.bytes > fullBytes,
         missing: false,
         oversize: stat.oversize,
       };

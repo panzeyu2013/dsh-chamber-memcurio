@@ -229,9 +229,12 @@ export async function readMemory(
     // A6: a hand-edited >1 MiB file must not wedge the read face. Stream a
     // bounded line window out of it (the same line semantics as the small-file
     // path) instead of throwing on every read.
+    // A raw page can start inside a rollout. Keep the preceding headers
+    // through filtering so the page inherits the correct source masks.
+    const skip = canonical === "raw_memories.md" ? start - 1 : 0;
     const window = readLenientLineWindow(root, opts.path, {
-      startLine: start,
-      ...(opts.maxLines === undefined ? {} : { maxLines: opts.maxLines }),
+      startLine: start - skip,
+      ...(opts.maxLines === undefined ? {} : { maxLines: skip + opts.maxLines }),
     });
     scanCapped = window.scanCapped;
     if (!window.scanCapped && window.totalLines > 0 && start > window.totalLines) {
@@ -242,7 +245,8 @@ export async function readMemory(
     // prefix. Return an empty, explicitly truncated window instead of
     // misreporting the file length (review r16 P2-1).
     const raw = window.lines.join("\n");
-    content = visibility(raw).filter(canonical, raw, start, history);
+    const filtered = visibility(raw).filter(canonical, raw, start - skip, history);
+    content = skip ? filtered.split("\n").slice(skip).join("\n") : filtered;
     truncated = window.truncated;
   } else {
     const raw = note?.content ?? readFileSync(resolved, "utf-8");

@@ -179,6 +179,29 @@ describe("A6 lenient reads of hand-edited oversize files", () => {
     writeFileSync(join(dir, "memory", rel), body, "utf-8");
   }
 
+  test("oversized handbook pages retain stale and audit boundaries outside the page", async () => {
+    writeOversize("MEMORY.md", [
+      "x".repeat(1024 * 1024), "# Task Group: old", "stale: true", "",
+      "- OldPlan", "# Task Group: current", "- CurrentPlan", "## Changes (audit only)", "- AuditPlan",
+    ].join("\n"));
+    const page = await readMemory(dir, { path: "MEMORY.md", lineOffset: 5, maxLines: 5, includeHistory: false });
+    expect(page.content).toBe("\n# Task Group: current\n- CurrentPlan\n\n");
+    writeWorkspaceText(dir, "memory_summary.md", "- OldPlan\n- CurrentPlan");
+    expect((await readMemory(dir, { path: "memory_summary.md" })).content).toBe("\n- CurrentPlan");
+  });
+
+  test("an oversized raw page inherits the rollout header before its requested lines", async () => {
+    writeWorkspaceText(dir, "MEMORY.md", "# Task Group: old\nstale: true\n\n- rollout_summaries/old.md");
+    writeOversize("raw_memories.md", [
+      "## Rollout `old`", "updated_at: 1", "rollout_summary_file: old.md", "", "- RetiredDetail",
+      "## Rollout `live`", "updated_at: 2", "rollout_summary_file: live.md", "", "- CurrentDetail",
+      "x".repeat(1024 * 1024),
+    ].join("\n"));
+    const page = await readMemory(dir, { path: "raw_memories.md", lineOffset: 5, maxLines: 6 });
+    expect(page.content).not.toContain("RetiredDetail");
+    expect(page.content.split("\n")[5]).toBe("- CurrentDetail");
+  });
+
   test("a request past the 8 MiB scan cap is an empty truncated page, not a length error", async () => {
     // 120k lines of ~80 B ≈ 9.6 MB: the lenient scanner stops at 8 MiB, so a
     // deep offset is beyond the SCANNED prefix even though the line exists.

@@ -35,7 +35,9 @@ export interface LenientTextRead {
  * Files at or below `fullBytes` (default: the strict 1 MiB limit) are returned
  * whole. A bigger file is served as a bounded head+tail with an explicit
  * marker and `truncated: true`; callers that only inject a small budget keep
- * their head and their newest tail instead of failing the step. A missing file
+ * their head and their newest tail instead of failing the step. With
+ * `prefixOnly` the first `fullBytes` are returned without a marker or tail,
+ * preserving line numbers for the bounded line scanner. A missing file
  * reads as an empty, non-truncated value (same contract as
  * `readWorkspaceText`); a directory or unreadable path still throws.
  */
@@ -43,6 +45,7 @@ export declare function readLenientText(root: string, rel: string, options?: {
     fullBytes?: number;
     headBytes?: number;
     tailBytes?: number;
+    prefixOnly?: boolean;
 }): LenientTextRead;
 export interface LenientLineWindow {
     /** Requested lines, starting at `startLine` (1-based). */

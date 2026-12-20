@@ -3,7 +3,7 @@ import { readFactMasks } from "./fact-masks.js";
 import { fingerprint, taskSections } from "./fact-identity.js";
 import { canonical } from "./supersession.js";
 import { citationLineFilename, parseBlockHeaderFlags, parseMemoryGroups } from "./capacity.js";
-import { readLenientText } from "./lenient.js";
+import { LENIENT_SCAN_BYTES, readLenientText } from "./lenient.js";
 
 /** Explicit audit-only headings scope to their Markdown subtree. Ignore
  * examples inside fenced code and keep ordinary mentions searchable. */
@@ -40,8 +40,9 @@ export function memoryVisibility(root: string, targets: readonly {rel:string; te
   const currentText = new Set<string>();
   let book = "";
   try {
-    const read = readLenientText(root, "MEMORY.md");
-    if (!read.truncated) book = read.text;
+    // Every line reachable by readLenientLineWindow needs its original
+    // group and audit boundaries, including pages past the strict file cap.
+    book = readLenientText(root, "MEMORY.md", { fullBytes: LENIENT_SCAN_BYTES, prefixOnly: true }).text;
   } catch {
     // Other files stay readable when the handbook cannot be parsed.
   }
@@ -151,7 +152,7 @@ export function memoryVisibility(root: string, targets: readonly {rel:string; te
   }
 
   function filter(rel: string, content: string, start = 1, includeHistory = false): string {
-    if (rel === "raw_memories.md" && start > 1 && (pending.size || hasWithdrawals)) return "";
+    if (rel === "raw_memories.md" && start > 1 && (pending.size || hasWithdrawals || obsolete.size)) return "";
     if (!hidden.size && !archived.size && !audit.size && !pending.size && !rejected.size) return content;
     if (rel === "raw_memories.md") {
       return splitRawSections(content).map(({name,text}) => text.split("\n").map(line =>
