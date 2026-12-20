@@ -16,7 +16,7 @@
 源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
 ```bash
-# 方式一，安装适配 DSH 0.2 和 0.3 的 Release 包
+# 方式一，安装已发布的旧版 0.0.18。使用 0.1.0 请选方式二
 dsh plugin --profile <profile> add \
   https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
 
@@ -25,8 +25,8 @@ git clone https://github.com/panzeyu2013/dsh-chamber-memcurio
 cd dsh-chamber-memcurio
 bun install --frozen-lockfile   # prepare 只校验提交制产物，不构建
 bun run build                   # tsc → dist/ + esbuild → lib/client.js（产物随仓库提交，CI 校验防漂移）
-bun pm pack                     # 生成 dsh-chamber-memcurio-0.0.18.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
+bun pm pack                     # 生成 dsh-chamber-memcurio-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
 ```
 
 bundle 清单（`cordis.patch.yml`）会自动把插件插入 profile，**不要手工复制配置行**。默认配置即 `scope: workspace`（按绝对工作区路径隔离存储）、`injectContext: true`（pre-step 注入）、`registerTools: true`（注册七个原生记忆工具）；记忆 UI 的 host 桥与同源传输（事件打标、快照、`/memcurio` 路由）**恒开且不是配置项**（v1.7 产品决定：没有必须关闭的场景）。
@@ -86,6 +86,13 @@ Workspaces 面板会写同一份配置；手改时 key 必须是 canonical 路�
 | 卸载 | 用 `dsh` 的插件管理命令移除插件；记忆数据（`＜DSH home＞/memcurio/…`）不会被插件卸载删除，如需清理手动删除对应 store |
 | 契约注意 | 开发依赖锁定 `0.3.0-rc.4`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1</code>，显式列出 0.2.3 预发布线以兼容 npm 的版本解析。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
 | peer 为何全标 optional | 7 个 `@deepseek-ai/*` peer 一律标 optional：运行期 value import 的 `dsh-tools`/`dsh-llm` 在真实 profile 里由 `dsh-base` 保证存在，标 optional 只为让开发组合（以及 `bun install`）不因缺 peer 失败或装出重复副本。这不代表缺服务可用：`tools`/`llm`/`sessions` 缺失时插件按既有契约等待注入（见 [contract.md](contract.md)） |
+
+### 0.0.18 → 0.1.0 升级注意
+
+1. 停止对应实例，备份 profile 配置和整个记忆目录，包括 SQLite 文件及其日志。保留原有的工作区开关、模型与注入预算设置。
+2. 从同一 profile 移除 `@memcurio/dsh-plugin`，再安装 `dsh-chamber-memcurio-0.1.0.tgz`。两个包共用 `memcurio` 配置项，避免同时启用。
+3. 核对配置后重启 DSH。插件会在现有 v12 库上自动补充事实版本和证据索引，不需要移动 Markdown 文件。旧会话里的插件注入记录仍可识别。
+4. 打开原工作区的会话，从主栏右上角进入[记忆看板](workspace-memory.md)，核对手册和运行状态。若要退回旧包，请先停机并恢复配套的配置与备份。
 
 ### 0.0.17 → 0.0.18 升级注意
 

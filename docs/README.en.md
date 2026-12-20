@@ -10,7 +10,7 @@ English · [简体中文](../README.md)
 
 **No extra model credentials, no background daemon, no vector database** — model access runs exclusively over the harness's own `ctx.llm` route. The engine core has zero runtime dependencies (`node:sqlite`); the only runtime dependency is the schemastery schema library used by the config surface.
 
-> Status: developer preview (v0.0.18, not on a registry yet; install from the checksummed Release tarball). The automatic memory loop is usable; crash recovery (forward/rollback of half-applied generations, conflict parking/resolution, a degraded read face), operator restore (`state/history` → `MEMORY.md`/`memory_summary.md`), two-phase pruning (outbox → `state/pruned` archive → ledger, with a citation keep-set) and capacity gates (soft/hard ceilings, `blocked(capacity)`, deferred notes) are available; this release adds schema v12 (a `MEMORY.md` block mirror with `pinned:` source protection and ad-hoc note provenance/revoke/compaction), an optional FTS5 retrieval backend (`searchBackend`, default `lexical`) and a hash-chained `state/security` ledger; quarantining/restoring/purging orphan stores (on by default: empty 3h / orphan 12h / trash 7d; set 0 to disable) is available; the visual memory workbench is the next milestone — see [todo.md](todo.md).
+> The **0.1.0** developer preview adds fact revisions, evidence tracking and a [workspace memory dashboard](workspace-memory.md) in the chat header. See the upgrade steps in [Operations](operations.md#0018--010-升级注意) before changing packages.
 
 ## Why memcurio
 
@@ -18,20 +18,20 @@ English · [简体中文](../README.md)
 |---|---|
 | **DSH-native, zero external services** | Model access goes through the host `ctx.llm` only: no API key, no HTTP provider, no separate CLI/MCP, no resident process. Stores live under the DSH home, one isolated store per absolute workspace by default (`scope: workspace`) |
 | **Codex-style two-phase pipeline** | Phase 1 extraction runs in a durable SQLite queue drained by a detached worker and produces rollout summaries + raw memories; Phase 2 consolidation has the model rewrite `MEMORY.md` directly. The model decides what to remember; the engine only validates, writes atomically, and enforces safety |
-| **Markdown is the source of truth** | `memory/*.md` is human-readable and directly editable; SQLite holds only stage-1 outputs and derived state. A generation manifest v2 (authenticated by id/seq/owner) + baseline + transaction journal make consolidation all-old-or-all-new and crash-recoverable |
+| **Markdown content and fact versions** | The handbook, overview and recaps use Markdown. SQLite records candidates, provenance, reviews and version history. Publication coordinates both through crash recovery. |
 | **Crash-recoverable, revertible** | A half-applied generation is forwarded or rolled back automatically at the next entry point; a store that cannot be proven safe degrades its read face (no half-applied content reaches the model); hand-edit conflicts are parked under `state/conflicts/` and resolved with `memcurio-restore conflicts resolve`; every overwrite/removal of `MEMORY.md`/`memory_summary.md` first writes a `state/history/` ring entry (5 per document), so an operator can revert a bad consolidation |
 | **Usage-driven forgetting (two-phase, recoverable)** | Native read-only tool hits (including `read`/shell/`grep` on `MEMORY.md`, credited through the Task Group blocks they read) and `memory_cite` calls feed per-rollout usage; memories outside the usage window are pruned unless the handbook cites them (keep-set: cited rows/files always survive, and sources of a `pinned: user` block are never pruned). Physical deletion is staged in `prune_outbox`, then after COMMIT the files are archived under `state/pruned/`, unlinked and recorded in `prune_ledger` — a crash or failure resumes on the next run. `MEMORY.md` blocks supported only by pruned evidence are surgically removed via baseline diffing (mixed blocks survive). No active/stale/archived state machine |
 | **Progressive disclosure, not per-turn context stuffing** | `memory_summary.md` is injected at most once per context window (session start, after compaction, or after an empty store's INIT summary lands), budget-capped at 2,500 tokens with middle truncation; an empty store emits nothing at all; the model retrieves on demand through seven native tools |
 | **Safe by default** | Injection scanning on write plus re-filtering on read, secret redaction, `0700` directories / `0600` files, workspace confinement, an audit row on every write; security-relevant decisions (restore/purge/recovery/approval/note revoke) are also appended to the hash-chained `state/security` ledger plus a `state/security-head.json` checkpoint that exposes a trimmed tail or a deleted month file (verify with `security verify` / `api.verifySecurityLedger`); `memory_remember` fires only when the user explicitly asks and goes through host approval (`writeApproval`, default once-per-window; destructive forget/update fail closed without an approval channel); hard capacity ceilings (`MEMORY.md` 224KiB and friends) stop runaway growth, with `blocked(capacity)`/deferred notes visible in status |
 | **CJK and i18n as first-class citizens** | CJK bigram query expansion and a CJK-aware token estimator (Chinese prompts retrieve too); Settings panel and UI copy are localized |
-| **Browser half ships in the package** | Settings "Memory" panel, the host-rendered context-injection row and seven tool rows in the transcript, injection/write toasts; served over a same-origin `/memcurio` snapshot + SSE route with automatic polling degradation |
+| **[Workspace memory dashboard](workspace-memory.md)** | Open the book button just left of the session panel toggle to browse memory, sources and processing status. The bundle also includes Memory settings, transcript rows and notifications. |
 | **Per-workspace switches** | The Settings panel turns memory on/off for each workspace and for new/unlisted workspaces. Off means no injection, no memory tools, no extraction/consolidation and no new store; existing memories are kept. An explicit off is durable across restarts and needs an explicit on to reopen; `no-cwd` is off by default |
 | **Subagents under control** | Subagent sessions feed extraction like top-level sessions by default; `subagentExtraction: skip` makes them consume memory without turning their turns into new memories (their static injection budget drops to a quarter of the session budget) |
 
 ## Design philosophy
 
 - **Evidence-driven complexity** — no vector database or knowledge graph is assumed. Retrieval starts lexical (IDF + phrase bonus), with an optional FTS5 derived-index backend (`searchBackend: fts5`, CJK bigrams + ASCII prefixes; falls back to lexical on any index failure — the default stays lexical); the upgrade path is trigram → tokenization → embedding, taken only when measurement demands it.
-- **Markdown source of truth is non-negotiable** — the human-editable `MEMORY.md` is the final authority; SQLite is a derived, regenerable cache whose consistency is pinned by regression tests.
+- **Back up the entire store.** The editable handbook holds long-term conclusions. SQLite keeps evidence, reviews and version history that the handbook alone cannot fully reconstruct.
 - **Generic interfaces, isolated differences** — `src/core/` knows zero hosts and zero languages: DSH integration lives only in `src/plugin/` + `engine.ts`, while CJK/Latin logic and the model channel sit behind pluggable boundaries. Swapping hosts does not touch the core.
 - **Every change is auditable and recoverable** — all writes pass through audited transaction boundaries; destructive operations (pruning, retention cleanup, consolidation commits) are deterministic, idempotent and recoverable via the generation manifest, and engine-level entry points default to dry-run.
 
@@ -68,7 +68,7 @@ Full detail: [architecture.md](architecture.md); behavior contract: [contract.md
 
 The development build targets [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-rc.4 require `^24.22.3 || >=26.13.1`.
 
-Source builds now register as `@dsh-chamber/memcurio`. The original v0.0.18 tarball below uses `@memcurio/dsh-plugin`. Remove the old package before switching and restart the instance. Existing v12 memory stores require no migration.
+Source builds now register as `@dsh-chamber/memcurio`. The original v0.0.18 tarball below uses `@memcurio/dsh-plugin`. Back up your store and profile, remove the old package, install the 0.1.0 source build and restart the instance. Existing v12 stores are upgraded automatically.
 
 ```bash
 dsh plugin --profile <profile> add \
@@ -81,8 +81,8 @@ Building from source (development):
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js (artifacts committed; CI guards drift)
-bun pm pack            # → dsh-chamber-memcurio-0.0.18.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
 ```
 
 `cordis.patch.yml` inserts the plugin into the profile automatically with defaults `scope: workspace` / `injectContext: true` / `registerTools: true`; do not hand-edit the config.

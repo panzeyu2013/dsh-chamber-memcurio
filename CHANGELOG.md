@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- Track individual facts, their evidence and their revision history across sessions. Existing v12 stores gain the new tables automatically. The handbook and the summary remain Markdown.
+- Open the read-only workspace dashboard from the chat header to inspect the handbook, summary, sources, processing queue and current session's injection status.
+
+### Changed
+
+- Rename the plugin from `@memcurio/dsh-plugin` to `@dsh-chamber/memcurio`. Back up the store and profile settings, remove the old package from the profile, install the new tarball and restart DSH. The `memcurio` configuration key and storage location stay the same. Earlier session injections are still recognized.
+- Target DSH `0.3.0-rc.4` for development and test seven host versions starting at `0.2.2-rc.3`.
+
+### Fixed
+
+- Keep superseded, disputed and withdrawn evidence out of ordinary recall. Publish reviewed revisions atomically and prevent invalidated notes from returning through concurrent consolidation.
+- Preserve source and audit boundaries when paging through large files. Apply corrections to the cited task even when another task still uses the same value.
+- Filter weak matches in lexical and FTS5 searches and verify evidence locations in retrieval evaluations.
+
 ## [0.0.18] - 2026-12-12
 
 This developer preview adds DSH 0.3 support. Existing v12 memory stores require no migration. Install the release tarball in your DSH profile and restart the instance. DSH 0.3.0-alpha.1 requires Node.js `^24.22.3 || >=26.13.1`.

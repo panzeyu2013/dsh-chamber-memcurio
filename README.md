@@ -10,7 +10,7 @@
 
 **不需要额外模型凭据，没有后台 daemon，没有向量数据库**——模型访问走宿主自己的 `ctx.llm` 路由，引擎核心零运行时依赖（`node:sqlite`），唯一运行时依赖是配置面用的 schemastery。
 
-> 状态：开发者预览（v0.0.18，未上 registry，按带校验和的 Release tarball 安装）。自动记忆闭环已可用；崩溃恢复（半应用 generation 前滚/回滚 + 冲突泊位/收敛 + 读面降级）、运维回退（`state/history` → `MEMORY.md`/`memory_summary.md`）、两阶段修剪（outbox → `state/pruned` 归档 → ledger，citation keep-set 保护）与容量闸（软/硬上限、blocked(capacity)、deferred notes）已可用；本版新增 schema v12（MEMORY.md 块镜像 + `pinned:`/块级保留保护、ad-hoc note 来源/撤销/过期墓碑回收）、可选的 FTS5 检索后端（`searchBackend`，默认 lexical）与 `state/security` 哈希链安全账本；孤儿 store 的隔离/恢复/清除（默认开启：空店 3h / 孤儿 12h / trash 7 天；0 可关闭）已可用；可视化记忆工作台是下一里程碑，见 [docs/todo.md](docs/todo.md)。
+> 当前源码为开发者预览版 **0.1.0**。本版增加事实版本与证据追踪，以及会话主栏的[工作区记忆看板](docs/workspace-memory.md)。从旧包切换时，请先阅读[升级说明](docs/operations.md#0018--010-升级注意)。
 
 ## 核心优点
 
@@ -18,20 +18,20 @@
 |---|---|
 | **DSH 原生，零外部服务** | 模型访问只走宿主 `ctx.llm`：没有 API key、HTTP provider、独立 CLI/MCP 或常驻进程；store 依附 DSH home，默认一个绝对工作区一个隔离 store（`scope: workspace`） |
 | **Codex 式两阶段记忆管线** | Phase 1 抽取由 durable SQLite 队列 + 分离 worker 产出 rollout 摘要与 raw memory；Phase 2 整合由模型直接改写 `MEMORY.md`。记什么由模型判断，引擎只负责校验、原子写与安全 |
-| **Markdown 是事实来源** | `memory/*.md` 人类可读、可直接编辑；SQLite 只存 stage-1 与派生物；generation manifest v2（id/seq/owner 认证）+ baseline + 事务日志让整合「要么全旧、要么全新」，崩溃可恢复 |
+| **Markdown 正文与事实版本** | 手册、导览摘要和会话回顾使用 Markdown。SQLite 记录候选、证据位置、版本和审阅结果，发布时通过恢复协议保持一致。 |
 | **崩溃可恢复、坏改动可回退** | 半应用的 generation 由下一次入口自动前滚/回滚；无法证明安全的 store 读面主动降级（不给模型半应用内容）；手改导致的冲突泊位到 `state/conflicts/`，由 `memcurio-restore conflicts resolve` 收敛；`MEMORY.md`/`memory_summary.md` 的每次覆盖/删除先写 `state/history/` 环（5 份），运维可回退一次坏整合 |
 | **用量驱动的遗忘（两阶段、可恢复）** | 原生只读工具（含 read/shell/grep 读 `MEMORY.md` 按所读 Task Group 的 citation 计）与 `memory_cite` 的命中计入用量，窗口外且未被手册 citation 引用的记忆被淘汰（keep-set：被引用的行/文件无条件保留；块头 `pinned: user` 的 sources 永不淘汰）；物理删除先登记 `prune_outbox`、COMMIT 后归档到 `state/pruned/` 再删除并记 `prune_ledger`，崩溃/失败自动续做；`MEMORY.md` 中仅被剪除证据支撑的块由基线 diff 外科删除（混合块保留）；没有 active/stale/archived 状态机 |
 | **渐进式披露，而非每轮灌上下文** | `memory_summary.md` 每个上下文窗口至多注入一次（会话首轮 / compaction 后 / 空库 INIT 落地后），2500 token 预算、超预算中间截断；空库一个 token 都不发；模型用七个原生工具按需检索 |
 | **默认安全** | 写入注入扫描 + 读出再过滤、密钥脱敏、目录 `0700` / 文件 `0600`、工作区围栏、逐次写入审计；restore/purge/recovery/审批/note-revoke 等安全动作另写 `state/security` 哈希链（append-only + 连续 seq，可用 `api.verifySecurityLedger` 校验）；`memory_remember` 只在用户显式要求时触发，且 remember/forget/update 走宿主审批（`writeApproval` 默认 once-per-window；无审批通道时破坏性写 fail closed）；容量硬上限（`MEMORY.md` 224KiB 等）阻挡失控增长，超限 state 以 `blocked(capacity)`/deferred 可见 |
 | **中文与多语言一等公民** | CJK bigram 检索扩展 + CJK 感知 token 估算（中文提示词同样检索得到）；Settings 面板与界面文案 i18n |
 | **按工作区开关记忆** | Settings → Memory → Workspaces 可按 canonical 路径关闭/开启某个工作区的记忆；关闭后不注入、不提供记忆工具、不后台抽取/整合、不新建 store，已存记忆保留；显式关闭的 store 还会被 GC 保护 |
-| **浏览器半侧随包发布** | Settings「记忆」面板、会话转录的宿主上下文注入行与七个工具行、注入/写入 Toast；同源 `/memcurio` snapshot + SSE，断流自动降级轮询 |
+| **[工作区记忆看板](docs/workspace-memory.md)** | 点击会话主栏右上方、三横线左侧的书页按钮，查看手册、摘要、来源和运行状态。另有记忆设置面板、上下文注入行、工具行和即时提示。 |
 | **子会话可控** | 子会话默认与顶层会话一样参与抽取；`subagentExtraction: skip` 可只让子会话消费记忆、不把其对话变成新记忆（静态注入预算自动降为会话的 1/4） |
 
 ## 设计理念
 
 - **证据驱动的复杂度** —— 不预设向量数据库或知识图谱。检索先用词法（IDF + 短语奖励），另提供可选的 FTS5 派生索引后端（`searchBackend: fts5`，CJK bigram + ASCII 前缀；失败自动回退 lexical，默认仍是 lexical）；升级路径 trigram → tokenization → embedding，只有实测不达标才升级。
-- **Markdown 真源不可让步** —— 人类可编辑的 `MEMORY.md` 是最终事实来源，SQLite 只是可再生的派生物；两者的一致性由回归测试钉住。
+- **完整备份记忆库**。人可编辑的 `MEMORY.md` 保存长期结论。SQLite 中的审阅决定、证据位置和版本关系无法仅凭手册完整恢复。
 - **通用接口，差异隔离** —— `src/core/` 不认识任何宿主和语言：DSH 集成只存在于 `src/plugin/` + `engine.ts`，CJK/拉丁逻辑与模型通道走可插拔边界。换宿主不必动核心。
 - **每一次变更都可审计、可恢复** —— 所有写入经过审计事务边界；破坏性操作（剪枝、保留清理、整合提交）确定性、幂等、可由 generation manifest 恢复，引擎级入口默认 dry-run。
 
@@ -67,7 +67,7 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
-安装以下 Release 包后重启对应实例，已有 v12 记忆库可直接使用。
+以下链接安装旧版 0.0.18。使用 0.1.0 请按下方步骤从源码构建，安装后重启对应实例。
 
 ```bash
 dsh plugin --profile <profile> add \
@@ -80,8 +80,8 @@ dsh plugin --profile <profile> add \
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js（产物已提交，CI 校验不漂移）
-bun pm pack            # → dsh-chamber-memcurio-0.0.18.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.0.18.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.1.0.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
 ```
 
 `cordis.patch.yml` 会把插件自动插入 profile，默认 `scope: workspace` / `injectContext: true` / `registerTools: true`，无需手改配置。

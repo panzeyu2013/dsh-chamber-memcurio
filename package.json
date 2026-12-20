@@ -1,6 +1,6 @@
 {
   "name": "@dsh-chamber/memcurio",
-  "version": "0.0.18",
+  "version": "0.1.0",
   "description": "Memory and context management plugin for the DeepSeek Harness (DSH)",
   "license": "MIT",
   "author": "memcurio contributors",
