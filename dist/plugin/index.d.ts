@@ -7,6 +7,7 @@ import type { AgentTurnMessage, LlmChannel } from "../api.js";
 export { workspaceStoreRoot } from "./scope.js";
 import type { MemoryUsagePlan } from "../core/search.js";
 import { HostBridge } from "./bridge.js";
+import { TurnEvidence } from "./turn-evidence.js";
 import { MEMCURIO_MESSAGE_KIND } from "./session-history.js";
 import type { Config, WriteApprovalMode } from "./settings.js";
 declare module "@deepseek-ai/dsh-llm" {
@@ -104,6 +105,7 @@ interface SessionRuntime {
         blocks: Set<string>;
         refs: Set<string>;
     };
+    evidence: TurnEvidence;
     /** A10 per-context-window write approval. In once-per-window mode a decision
      *  spans the rest of the window and never crosses into the next one. A grant
      *  is scoped to the KIND the host approved (host grants apply only to the

@@ -49,6 +49,7 @@ export declare function listMemory(root: string, opts?: {
  *  reads of rollout summary files count as usage for the selection window. */
 export declare function readMemory(root: string, opts: {
     path: string;
+    includeHistory?: boolean;
     lineOffset?: number;
     maxLines?: number;
     maxTokens?: number;

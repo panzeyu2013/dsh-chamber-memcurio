@@ -7,7 +7,7 @@ import { isReadFaceRecoveryPending } from "./inject.js";
 import { readLenientLineWindow } from "./lenient.js";
 import { memoryWorkspace } from "./paths.js";
 import { redactSecrets, sanitizeForInjection } from "./sanitize.js";
-import { registerMemoryUsage, resolveMemoryUsage, usageRefsOfPlan } from "./search.js";
+import { registerMemoryUsage, resolveReadUsage, usageRefsOfPlan } from "./search.js";
 import { MAX_WORKSPACE_FILE_BYTES } from "./workspace.js";
 import { estimateTokens } from "./budget.js";
 // Codex ext/memories local backend constants: 2000 list entries and 20_000
@@ -164,6 +164,9 @@ export async function readMemory(root, opts) {
     let truncated;
     let scanCapped = false;
     const visibility = memoryVisibility(root);
+    // Preserve a direct citation lookup. A broader page must not pull in
+    // unrelated history just because it borders the requested evidence.
+    const history = opts.includeHistory ?? (opts.lineOffset !== undefined && opts.maxLines === 1);
     if (!note && meta.size > MAX_WORKSPACE_FILE_BYTES) {
         // A6: a hand-edited >1 MiB file must not wedge the read face. Stream a
         // bounded line window out of it (the same line semantics as the small-file
@@ -180,12 +183,12 @@ export async function readMemory(root, opts) {
         // A capped scan cannot prove the line does not exist beyond the 8 MiB
         // prefix. Return an empty, explicitly truncated window instead of
         // misreporting the file length (review r16 P2-1).
-        content = visibility.filter(canonical, window.lines.join("\n"), start);
+        content = visibility.filter(canonical, window.lines.join("\n"), start, history);
         truncated = window.truncated;
     }
     else {
         const raw = note?.content ?? readFileSync(resolved, "utf-8");
-        const lines = visibility.filter(canonical, raw).split("\n");
+        const lines = visibility.filter(canonical, raw, 1, history).split("\n");
         if (start > lines.length) {
             throw new Error(`line offset ${start} exceeds file length`);
         }
@@ -253,14 +256,11 @@ export async function readMemory(root, opts) {
     // counts. Without this mapping MEMORY.md reads were invisible to the
     // selection window and their sources aged out unused.
     if (verdict.safe &&
-        content !== "" &&
+        content.trim() !== "" &&
         (rel === "MEMORY.md" || rel.startsWith("rollout_summaries/")) &&
         opts.trackUsage !== false &&
         opts.isPaused?.() !== true) {
-        const returnedLines = content.split("\n").length;
-        const plan = resolveMemoryUsage(root, [
-            { rel, line: start, lineEnd: start + Math.max(0, returnedLines - 1) },
-        ]);
+        const plan = resolveReadUsage(root, rel, start, content);
         const refs = usageRefsOfPlan(plan);
         if (refs.length > 0) {
             await registerMemoryUsage(root, refs, { isPaused: opts.isPaused });

@@ -145,7 +145,7 @@ export function renderReadPathInstructions(): string {
     "You have a local, cross-session memory store. Use it when prior context, conventions, or prior decisions are likely to help; skip it for self-contained requests (current time or date, simple translation or rewrite, one-line shell commands, trivial formatting). If unsure, do a quick pass.",
     "- The store's summary is injected into this context window (the MEMORY_SUMMARY block) when available; prefer it over re-reading memory_summary.md.",
     "- For a question about earlier decisions, standing preferences or the current value of a prior agreement, call memory_search FIRST. Search by subject and setting before answering, even if the summary is missing or the user requests a short answer. Never claim the store lacks evidence before checking. Respect requests to avoid memory.",
-    "- Keep the pass lightweight. Open only what the hits point to. Stop when nothing is relevant.",
+    "- For a single fact, start with one focused search. Stop if a hit directly answers it. If needed, make just one follow-up call (a targeted search or a read of the cited lines). If the detail is still missing or noNewEvidence is true, finish this lookup now. Answer only from direct support, otherwise say it is unknown. Do not batch or keep rephrasing searches for the same fact.",
     "- " + EVIDENCE_SELECTION,
     "- If you hit repeated errors or suspect relevant prior context mid-task, redo the pass.",
     "- If you rely on memory you did not verify in the current turn, say so briefly and note it may be stale; never present unverified memory-derived facts as confirmed current.",

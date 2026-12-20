@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { integrationSearch, integrationRead, integrationRemember } from "../src/api.js";
+import { renderMemoryContext } from "../src/core/inject.js";
 import { LlmLoopConsolidateProvider, runConsolidation, planConsolidation } from "../src/core/consolidate.js";
 import { Index } from "../src/core/db.js";
 import { createEvidenceSnapshot, LlmExtractProvider, stageSession } from "../src/core/extract.js";
@@ -328,6 +329,49 @@ test("retired evidence cannot be restored by pasting its old source text back", 
   writeWorkspaceText(root,"MEMORY.md",previous);
   await checkVisible("Atlas invoices",[current],[old]);
   expect((await integrationRead(root,{path})).content).not.toContain(old);
+});
+
+test("retirement outranks pinned history and removes exact copies from derived summaries", async () => {
+  const path = await stage("a",old,other);
+  await publish("add","add");
+  await stage("b",current);
+  await publish("A");
+  writeWorkspaceText(root,path,"- "+old+"\n- "+other);
+  writeWorkspaceText(root,"MEMORY.md",[
+    "# Task Group: old","pinned: user","stale: true","","- "+path,"- "+old,"- "+other,
+  ].join("\n"));
+  writeWorkspaceText(root,"memory_summary.md","* "+old+"\n- Independent signal");
+  for (const rel of [path,"MEMORY.md","memory_summary.md"]) {
+    const result = await integrationRead(root,{path:rel,includeHistory:true});
+    expect(result.degraded).toBeFalsy();
+    expect(result.content).not.toContain(old);
+    if (rel !== "memory_summary.md") expect(result.content).toContain("[historical] - "+other);
+  }
+  const context = renderMemoryContext(root);
+  expect(context).toContain("Independent signal");
+  expect(context).not.toContain(old);
+  await checkVisible("historical Atlas invoices", [current], [old]);
+});
+
+test("a later active source can support the same text in the summary without reviving the retired source", async () => {
+  const a = await stage("a",old);
+  await publish("add");
+  await stage("b",current);
+  await publish("A");
+  const summary = readWorkspaceText(root,"memory_summary.md");
+  writeWorkspaceText(root,"memory_summary.md","* "+old);
+  expect(renderMemoryContext(root)).not.toContain(old);
+  writeWorkspaceText(root,"memory_summary.md",summary);
+  const handbook = book();
+  writeWorkspaceText(root,"MEMORY.md","- "+old+"\n"+handbook);
+  await checkVisible("Atlas invoices",[current],[old]);
+  writeWorkspaceText(root,"MEMORY.md",handbook);
+  await stage("c",old);
+  await publish("A");
+  writeWorkspaceText(root,"memory_summary.md","* "+old);
+  expect(renderMemoryContext(root)).toContain(old);
+  writeWorkspaceText(root,a,"- "+old);
+  expect((await integrationRead(root,{path:a,includeHistory:true})).content).not.toContain(old);
 });
 
 

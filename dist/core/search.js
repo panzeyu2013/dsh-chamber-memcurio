@@ -170,6 +170,26 @@ export function parseMemoryBlocks(memory) {
 function blockKey(block) {
     return `Task Group: ${block.header}`;
 }
+/** Masked lines preserve pagination but are not reuse. Restrict usage to
+ * nonblank runs that actually reached this reader, even on a mixed page. */
+export function resolveReadUsage(root, rel, start, content) {
+    const runs = [];
+    let run;
+    for (const [i, line] of content.split("\n").entries()) {
+        if (!line.trim() || line.trim() === "[retired]") {
+            run = undefined;
+            continue;
+        }
+        if (!run) {
+            run = { rel, line: start + i };
+            runs.push(run);
+            if (rel !== "MEMORY.md")
+                break;
+        }
+        run.lineEnd = start + i;
+    }
+    return resolveMemoryUsage(root, runs);
+}
 /** Resolve one set of locators into MEMORY.md block usage plus direct rollout
  *  refs. MEMORY.md is read through the lenient reader so an oversize
  *  hand-edited handbook still yields the blocks it does contain instead of
@@ -219,8 +239,14 @@ export function resolveMemoryUsage(root, locators, options = {}) {
         const parsed = parseMemoryBlocks(memory);
         const lines = memory.split("\n");
         const touched = [];
+        // Fragmented pages can contain thousands of ranges. Sort once and
+        // advance through disjoint blocks in document order.
+        memoRanges.sort((a, b) => a.start - b.start);
+        let first = 0;
         for (const block of parsed) {
-            const hit = wholeMemory || memoRanges.some((range) => range.start <= block.endLine && range.end >= block.startLine);
+            while (first < memoRanges.length && (memoRanges[first]?.end ?? 0) < block.startLine)
+                first++;
+            const hit = wholeMemory || (memoRanges[first]?.start ?? Infinity) <= block.endLine;
             if (hit && !touched.some((entry) => blockKey(entry) === blockKey(block))) {
                 touched.push(block);
             }
@@ -390,9 +416,10 @@ export async function searchMemory(root, query, topK, opts = {}) {
     blocked = collection.blocked;
     const { candidates, documentFrequency, lineCount } = collection;
     const groups = new Map();
-    const { visible, historical, disputed } = memoryVisibility(root);
+    const { classify, uncitedRecap, disputed } = memoryVisibility(root);
     for (const candidate of candidates) {
-        if (!visible(candidate.rel, candidate.line, candidate.text))
+        const state = classify(candidate.rel, candidate.line, candidate.text);
+        if (state === "hidden" || state === "audit")
             continue;
         let score = 0;
         let distinctScore = 0;
@@ -408,7 +435,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
         const referenced = matchesReference(candidate.text, refs);
         if (referenced)
             score += 3 * PHRASE_SCORE_BONUS;
-        const archived = historical(candidate.rel, candidate.line);
+        const archived = state === "history";
         const text = archived ? "[historical] " + candidate.text : candidate.text;
         if (archived)
             score *= 0.8;
@@ -420,8 +447,9 @@ export async function searchMemory(root, query, topK, opts = {}) {
             groups.set(dedupeKey, {
                 text,
                 archived,
+                uncitedRecap: uncitedRecap(candidate.rel),
                 referenced,
-                matchedTerms: candidate.counts.size,
+                matches: candidate.counts,
                 distinctScore,
                 primary: { rel: candidate.rel, line: candidate.line },
                 locators: [{ rel: candidate.rel, line: candidate.line }],
@@ -435,6 +463,7 @@ export async function searchMemory(root, query, topK, opts = {}) {
         // but the pending/rollout flags may differ) and record another locator.
         if (score > existing.score)
             existing.score = score;
+        existing.uncitedRecap &&= uncitedRecap(candidate.rel);
         existing.relSet.add(candidate.rel);
         if (existing.locators.length < MAX_LOCATORS_PER_HIT) {
             existing.locators.push({ rel: candidate.rel, line: candidate.line });

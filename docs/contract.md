@@ -1069,12 +1069,13 @@ export async function listMemory(root, opts?: { path?; maxResults?; cursor?; isP
   // codex memories/list 语义：path 为空=根；显式 path 拒绝 parent/root/hidden 组件与任意段符号链接；
   //   文件 → 单条目；目录 → 直接子项（隐藏条目/符号链接跳过，字节序排序）；整数 cursor 分页，上限 2000；
   //   recovery pending → 仍返回名称列表（不含半应用正文）并带 degraded:true，不抛错
-export async function readMemory(root, opts: { path; lineOffset?; maxLines?; maxTokens?; trackUsage?; isPaused? }): Promise<MemoryReadResult>
+export async function readMemory(root, opts: { path; includeHistory?; lineOffset?; maxLines?; maxTokens?; trackUsage?; isPaused? }): Promise<MemoryReadResult>
   // codex memories/read 语义：lineOffset 1-based（0 拒绝）、maxLines 0 拒绝、maxTokens 默认 20000；
   //   >1MiB 文件走 lenient 流式行窗口（不再整文件抛错）；行数/token 截断时返回 nextLineOffset 续读；8MiB 扫描上限之后请求行返回空页 + truncated + scanCapped（不再误报 exceeds file length）
   //   （等于 lineOffset 表示单行超 maxTokens，需提高上限）；返回前 sanitizeForInjection + re-redactSecrets：
   //   命中注入 → content=占位符 + blocked:true；recovery pending → 占位符 + degraded:true；两者都不计 usage。
-  //   MEMORY.md 的行区间按所属 Task Group 映射 citation 计 usage；rollout_summaries/ 下的读取计自身。
+  //   includeHistory 为 true 时可读取标注的历史和审计行。未指定时，只有给定 lineOffset 且 maxLines 为 1 的直接引文读取包含历史。撤回行始终屏蔽。
+  //   MEMORY.md 按实际返回的非空行映射 Task 引用并计 usage。rollout_summaries/ 的有效读取计自身。
 ```
 
 ### src/core/capacity.ts（A12/A13 容量闸）+ src/core/lenient.ts（超限读面）
@@ -1159,12 +1160,14 @@ export interface Config {
 ```
 memory_search { query, topK? }        → searchMemory；topK 默认 5、clamp [1,50]；按 live 插件设置 searchBackend 选后端（默认 lexical；fts5 失败自动回退并审计 search.backend_fallback）；touch 关联 stage1；注入扫描过滤；扫描预算耗尽时结果带 truncated；store 打不开时返回 `hits: [], degraded: true, reason`（脱敏类别）
 memory_list { path?, maxResults?, cursor? }   → listMemory（codex memories/list 语义：隐藏条目/符号链接跳过、整数 cursor 分页、目录/文件条目；recovery pending 时 degraded:true 空结果；store 打不开时空页 + degraded:true）
-memory_read { path, lineOffset?, maxLines?, maxTokens? } → readMemory（codex memories/read 语义：1-based 行偏移、行数/token 截断、截断时返回 `nextLineOffset` 续读（等于 lineOffset 表示单行超 maxTokens，需提高上限）、读取时重新脱敏；blocked/degraded 占位不计 usage；store 打不开或 memory 文件查询期结构性不可读（如 MEMORY.md 被换成目录）时返回 blocked+degraded 的占位 + 脱敏 reason，不抛）
+memory_read { path, lineOffset?, maxLines?, maxTokens?, includeHistory? } → readMemory（codex memories/read 语义：1-based 行偏移、行数/token 截断、截断时返回 `nextLineOffset` 续读（等于 lineOffset 表示单行超 maxTokens，需提高上限）、读取时重新脱敏；blocked/degraded 占位不计 usage；store 打不开或 memory 文件查询期结构性不可读（如 MEMORY.md 被换成目录）时返回 blocked+degraded 的占位 + 脱敏 reason，不抛）
 memory_remember { content, kind? }    → ad-hoc note（返回 filename；kind 默认 remember，forget/update 由 LLM 整合 agent 应用）；description 与 codex ad_hoc_note 一致：仅在用户明确要求 remember/forget/update 时使用（软门槛，handler 只校验 kind 枚举）；写入前过 A10 审批表
 memory_status {}                      → pipeline 状态（integrationStatus：stage1/notes{total,pending,deferred}/notesQuota{files,bytes,maxFiles,maxBytes,overQuota}/extraction/consolidation{...,blocked,deferredNotes,repairHint?}/capacity/recovery{pending,degraded,generation,conflicts}/auditCount/store{readable,writable,readOnly,degraded,reason?}/securityLedger{count,last,chainOk,checkpointOk,bytes,files,error?}；store 打不开时仍是同一 shape，SQLite 半侧归零、store.degraded/reason 标出）
 memory_context {}                     → renderMemoryContext + read path 指引（模型自行检索入口；recovery pending 时 `{summary:"",instructions:"",degraded:true,reason:"recovery is pending"}`；store 打不开或 memory_summary.md 查询期结构性不可读时空形状 + degraded:true + reason）
 memory_cite { entries[], rolloutIds? } → registerMemoryUsage（文件定位符 + 裸 rollout key）；工具输出 `{ counted: <条数> }`，审计 integration.cite；recovery pending 或 store 打不开时输出 `{ counted: 0, degraded: true }` 且不计 usage（api.integrationCite 对应 `{ counted: [] }`；工具输出不带 reason——recovery 分支保持精确形状，store 打不开分支的 api reason 不回传；handler 先跑的 `resolveCitationUsage`/`collectUsageRefs` 也在同一 structural-fault 过滤内：store 打开后 memory 文件查询期结构错误（`EISDIR`/`ENOTDIR`/`EACCES`/`EPERM`/`ELOOP`/`ENAMETOOLONG`/`EIO`/`EMFILE`/`ENFILE`、core 的 "memory path is not a file"）→ `{ counted: 0, degraded: true }`；参数/调用者错误、暂停门与 abort 仍抛，不降级）
 ```
+
+原生工具 `memory_read` 默认传入 `includeHistory: false`，即使只读一行也需要显式请求历史。`memory_search` 和 `memory_read` 可在返回值中附带 `noNewEvidence: true`，表示这一轮没有看到新原文。工具仍返回完整命中和正文。详见[事实级记忆](fact-memory.md)。
 
 ## 宿主集成契约（src/engine.ts + DSH 插件）
 

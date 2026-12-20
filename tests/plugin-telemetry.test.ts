@@ -22,6 +22,7 @@ import { Index } from "../src/core/db.js";
 import { markRecoveryPending } from "../src/core/generation.js";
 import { ensureLayout, indexDb } from "../src/core/paths.js";
 import { writeWorkspaceText } from "../src/core/workspace.js";
+import { TurnEvidence } from "../src/plugin/turn-evidence.js";
 
 import { createLiveSession, createTestHost, disposeTestHost, executeOne, prepareSession } from "./support/host.js";
 import { createTempRoots } from "./support/temp.js";
@@ -1019,6 +1020,41 @@ describe("A4 MEMORY.md usage through the native tools", () => {
     })();
   }
 
+  test("read usage skips a masked block between live blocks, including on the native tool", async () => {
+    const root = temporaryRoot();
+    const { ctx, fibers } = await runtime();
+    const { session, detach } = await createLiveSession(ctx, "usage-history", {meta: {cwd: join(root, "workspace")}});
+    const fiber = await ctx.plugin(plugin, {root, scope: "global", injectContext: false, provider: "test", model: "test"});
+    try {
+      await ctx.sessions.flush(session);
+      const active = await seedCitedBlock(root, "dsh|active");
+      const archived = await seedCitedBlock(root, "dsh|archived");
+      const path = "MEMORY.md";
+      writeWorkspaceText(root, path, [
+        "# Task Group: current", "", "- live", "- rollout_summaries/" + active.filename,
+        "# Task Group: archive", "pinned: user", "stale: true", "", "- prior", "- rollout_summaries/" + archived.filename,
+        "# Task Group: end", "", "- final",
+      ].join("\n"));
+      const read = (includeHistory: boolean) => executeOne(ctx, {
+        name: "memory_read", callId: ToolCallId("history-" + includeHistory),
+        arguments: {path, includeHistory}, agent: {session},
+      });
+      expect((await api.integrationRead(root, {path})).content).not.toContain("prior");
+      const visible = await read(false);
+      expect(visible.isError).toBe(false);
+      expect(JSON.stringify(visible)).toContain("final");
+      expect(JSON.stringify(visible)).not.toContain("prior");
+      expect(await usageOf(root, active.rolloutKey)).toBe(2);
+      expect(await usageOf(root, archived.rolloutKey)).toBe(0);
+      expect(JSON.stringify(await read(true))).toContain("[historical] - prior");
+      expect(await usageOf(root, archived.rolloutKey)).toBe(1);
+    } finally {
+      detach();
+      await fiber.dispose();
+      await disposeFibers(fibers);
+    }
+  });
+
   test("a MEMORY.md read maps its line range to the block's cited rollout; read+cite dedupe per turn", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
@@ -1064,6 +1100,27 @@ describe("A4 MEMORY.md usage through the native tools", () => {
     await disposeFibers(fibers);
   });
 
+  test("evidence hints are confined to complete, unchanged results and never remove passages", () => {
+    const evidence = new TurnEvidence();
+    const hit = {rel: "MEMORY.md", line: 1, content: "- Example", score: 1};
+    const result = {hits: [hit], blocked: 0};
+    expect(evidence.search(result)).toEqual(result);
+    expect(evidence.search(result)).toEqual({...result, noNewEvidence: true});
+    for (const extra of [{degraded:true}, {truncated:true}, {disputed:true}, {blocked:1}, {hits:[{...hit,pending:true}]}]) {
+      expect(evidence.search({...result, ...extra})).not.toHaveProperty("noNewEvidence");
+    }
+    const page = {path:hit.rel, startLineNumber:1, content:hit.content, truncated:false};
+    expect(evidence.read(page)).toEqual({...page, noNewEvidence:true});
+    expect(evidence.read({...page, truncated:true})).not.toHaveProperty("noNewEvidence");
+    expect(evidence.read({...page, content:"- Revised"})).not.toHaveProperty("noNewEvidence");
+    expect(evidence.search({...result, hits: [{...hit, line: 2}]})).not.toHaveProperty("noNewEvidence");
+    expect(evidence.search({...result, hits: [{...hit, content: "- New"}]})).not.toHaveProperty("noNewEvidence");
+    const empty = {hits:[],blocked:0};
+    const pass = new TurnEvidence();
+    expect(pass.search(empty)).toEqual(empty);
+    expect(pass.search(empty)).toEqual({...empty, noNewEvidence:true});
+  });
+
   test("a memory_search hit inside a MEMORY.md block bumps that block's cited rollout", async () => {
     const root = temporaryRoot();
     const { ctx, fibers } = await runtime();
@@ -1085,6 +1142,13 @@ describe("A4 MEMORY.md usage through the native tools", () => {
     });
     expect(search.isError).toBe(false);
     expect(await usageOf(root, store.rolloutKey)).toBe(1);
+    const retry = (id: string) => executeOne(ctx, {
+      callId: ToolCallId(id), name: "memory_search", arguments: {query: "cited-memory-token detail"}, agent: {session},
+    });
+    expect(JSON.stringify(await retry("usage-repeat"))).toContain("noNewEvidence");
+    session.append("turn/start", {turn:2});
+    await ctx.sessions.flush(session);
+    expect(JSON.stringify(await retry("usage-new-turn"))).not.toContain("noNewEvidence");
 
     detach();
     await pluginFiber.dispose();

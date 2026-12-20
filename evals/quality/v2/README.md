@@ -82,6 +82,23 @@ current answer in 10/10 cases with zero labelled stale hits in the top five.
 These cases informed the ranking rules, including the holdout cases. A fresh
 independent corpus is needed to estimate generalization.
 
+### Search rewrites from DSH
+
+[rewrites.json](rewrites.json) records 23 distinct search variants issued by
+a DSH model across nine lookups. The keys identify the original queries in
+the gold file. The variants contain no expected answers. Some variants came
+from diagnostic runs, so only their search strings are reused. Each replay
+starts from the complete fixture. Run `bun test tests/memory-rewrites.test.ts`
+to check both backends for a target in the first five hits and known stale
+locators anywhere in the first ten. This is a regression set separate from
+the 125-query reference and does not change the labels or baseline.
+
+The optional `--lookup-only` suite of `scripts/eval-memory-local.mjs` sends
+the original queries and a response format to the model. It checks the
+model's own tool choices, returned passages, final citation and integrity of
+the workspace after every lookup. It never supplies the recorded rewrites
+or proposed answers to the model.
+
 ## MEMORY.md block flags (schema v12)
 
 `MEMORY.md` uses the v12 block header-paragraph grammar (`src/core/capacity.ts#parseBlockHeaderFlags`):

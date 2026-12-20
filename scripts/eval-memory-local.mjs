@@ -1,6 +1,8 @@
-// Optional CPU-only evaluation. Run with Node after building dist. No model,
-// extra runtime dependency, network endpoint or user store ships with the plugin.
+// The CLI uses the local model only. An external runner can supply an
+// installed DSH model channel without embedding a route or credentials here.
 import { localDsh } from "./local-dsh-model.mjs";
+import { fileURLToPath } from "node:url";
+import { WORKSPACE_WRITE_LEASE_KEY } from "../dist/core/consolidate.js";
 import { EVIDENCE_SELECTION } from "../dist/core/inject.js";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,25 +24,30 @@ import { integrationSearch } from "../dist/api.js";
 import { exactTermCoverage } from "../dist/core/search-evidence.js";
 import { readWorkspaceText, writeWorkspaceText } from "../dist/core/workspace.js";
 
-let failures = 0;
 function log(row) {
-  if (row.pass === false) failures++;
+  if (row.pass === false) process.exitCode = 1;
   console.log(JSON.stringify(row));
 }
-const nativeCalls = [];
-const live = await localDsh((row) => {
-  if (row.calls) nativeCalls.push(...row.calls);
-  if (row.dsh || row.offered?.length) log(row);
-});
-try {
-  const suites = { "--extraction-only": extraction, "--dialogue-only": dialogue, "--conflicts-only": conflicts, "--retrieval-only": () => retrieval(live.channel) };
-  const filters = Object.keys(suites).filter(name => process.argv.includes(name));
-  if (filters.length > 1) throw new Error("Choose only one suite filter");
-  for (const name of filters.length ? filters : Object.keys(suites)) await suites[name](live);
-} finally {
-  await live.dispose();
+
+export async function runMemoryEvaluation(createDsh, args) {
+  const suites = {
+    "--extraction-only": extraction, "--dialogue-only": dialogue, "--conflicts-only": conflicts,
+    "--retrieval-only": ({channel}) => retrieval(channel), "--lookup-only": lookup,
+  };
+  if (args.length > 1 || (args.length && !Object.hasOwn(suites, args[0]))) throw new Error("Choose one known suite filter");
+  const nativeCalls = [];
+  const live = await createDsh(row => {
+    if (row.calls) nativeCalls.push(...row.calls);
+    log(row);
+  });
+  try {
+    for (const name of args.length ? args : Object.keys(suites)) await suites[name]({...live, nativeCalls});
+  } finally {
+    await live.dispose();
+  }
 }
-if (failures) process.exitCode = 1;
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await runMemoryEvaluation(localDsh, process.argv.slice(2));
 
 async function extraction({channel}) {
   const provider = new LlmExtractProvider(channel);
@@ -59,15 +66,20 @@ async function extraction({channel}) {
   }
 }
 
-async function retrieval(channel) {
+function retrievalFixture() {
   const read = (file) => readFileSync(new URL("../evals/quality/v2/" + file, import.meta.url), "utf8");
   const gold = read("gold/retrieval-v2.jsonl").trim().split("\n").map((s) => JSON.parse(s));
-  const ids = new Set(["q003", "q005", "q015", "q016", "q020", "q024", "q028", "q034", "q046"]);
+  const ids = new Set(Object.keys(JSON.parse(read("rewrites.json"))));
   const stale = gold.flatMap((q) => q.hits.filter((h) => h.status === "stale"));
+  return {gold, ids, stale, files: JSON.parse(read("fixtures/workspace.json")).files};
+}
+
+async function retrieval(channel) {
+  const {gold, ids, stale, files} = retrievalFixture();
   const root = mkdtempSync(join(tmpdir(), "memcurio-local-retrieval-"));
   try {
     ensureLayout(root);
-    for (const { rel, content } of JSON.parse(read("fixtures/workspace.json")).files) writeWorkspaceText(root, rel, content);
+    for (const { rel, content } of files) writeWorkspaceText(root, rel, content);
     for (const { id, query, hits } of gold) {
       if (!ids.delete(id)) continue;
       for (const backend of ["lexical", "fts5"]) {
@@ -123,6 +135,77 @@ async function retrieval(channel) {
   }
 }
 
+// Search terms and an answer format only. Inspect precisely what was sent
+// to the model, including intervening pages, after it chooses a locator.
+async function lookup(live) {
+  const {gold, ids, stale, files} = retrievalFixture();
+  const label = h => h.rel + "#" + h.line;
+  const obsolete = new Set(stale.map(label));
+  const originals = new Map(files.flatMap(f => f.content.split("\n").map((text, i) =>
+    [f.rel + "#" + (i + 1), text.trim()])));
+  const sandbox = mkdtempSync(join(tmpdir(), "memory-lookup-"));
+  const root = join(sandbox, "db");
+  const cwd = join(sandbox, "workspace");
+  const fibers = [];
+  try {
+    mkdirSync(cwd);
+    ensureLayout(root);
+    for (const {rel, content} of files) writeWorkspaceText(root, rel, content);
+    // The fixture contains standalone recaps with no stage rows. Prevent
+    // background maintenance from treating them as orphaned artifacts.
+    const db = await Index.create(indexDb(root));
+    try {
+      db.metaSet("consolidation_auto_last", new Date().toISOString());
+      if (!db.consolidationAcquire(WORKSPACE_WRITE_LEASE_KEY, "read-only-evaluation")) throw new Error("Missing fixture lease");
+    } finally { db.close(); }
+    for (const service of [SessionData, SessionStore, SessionProjection, SystemPrompt, ToolRuntime, ToolRegistry]) {
+      fibers.push(await live.ctx.plugin(service));
+    }
+    for (const {id, query, hits} of gold) {
+      if (!ids.delete(id)) continue;
+      try {
+        const question = "从以前的工作记录中找出与以下检索词最匹配的一条原文证据。只返回它的相对文件路径和行号，格式为 路径#行号。查无依据只答未知。\n检索词：" + query;
+        const {answer, evidence, turns} = await recall(live, root, cwd, "native-" + id, question, true);
+        const seen = new Set();
+        const staleHits = [];
+        const readStale = [];
+        function inspect(loc, text, destination) {
+          if (!text.trim() || text.trim() === "[retired]") return;
+          const original = originals.get(loc);
+          if (original && text.includes(original)) seen.add(loc);
+          if (obsolete.has(loc)) destination.push({loc, marked: text.startsWith("[historical] ")});
+        }
+        for (const entry of evidence) {
+          const result = JSON.parse(entry.content);
+          if (result.degraded) throw new Error("Degraded " + entry.name);
+          if (entry.name === "memory_search") {
+            for (const hit of result.hits) inspect(label(hit), hit.content, staleHits);
+          } else {
+            for (const [i, line] of result.content.split("\n").entries()) {
+              inspect(result.path + "#" + (result.startLineNumber + i), line, readStale);
+            }
+          }
+        }
+        const expected = hits.filter(h => h.grade >= 2 && h.status !== "stale").map(label);
+        const selected = answer.replace(/^`|`$/g, "");
+        const tools = evidence.map(e => e.name);
+        const grounded = expected.includes(selected) && seen.has(selected);
+        log({id, turns, answer, expected, tools, grounded, staleHits, readStale,
+          repeats: evidence.filter(e => e.noNewEvidence).length,
+          pass: tools.includes("memory_search") && grounded && !staleHits.length && !readStale.length});
+      } catch (error) {
+        log({id, pass: false, error: String(error)});
+      }
+      if (!files.every(f => readWorkspaceText(root, f.rel) === f.content)) throw new Error("Fixture changed after " + id);
+    }
+    if (ids.size) throw new Error("Missing lookup queries");
+    log({check: "fixture-integrity", files: files.length, unchanged: true});
+  } finally {
+    for (const fiber of fibers.reverse()) await fiber.dispose();
+    rmSync(sandbox, {recursive: true, force: true});
+  }
+}
+
 // Use the actual DSH session lifecycle. Unmount after each session to drain the
 // session_end checkpoint. Only the plugin can schedule consolidation.
 async function sessionAt(live, root, cwd, id, run, { afterDetach, readOnly = false } = {}) {
@@ -150,6 +233,7 @@ async function sessionAt(live, root, cwd, id, run, { afterDetach, readOnly = fal
 }
 
 async function learn(live, root, cwd, id, text) {
+  const { nativeCalls } = live;
   const start = nativeCalls.length;
   log({ session: id });
   await sessionAt(live, root, cwd, id, async (session) => {
@@ -217,7 +301,7 @@ async function recall(live, root, cwd, id, question, natural = false) {
     for (let turn = 0; turn < 5; turn++) {
       const reply = await channel.agent(system, messages, tools);
       if (reply.finish !== "stop" && reply.finish !== "tool-calls") throw new Error("Read failed: " + reply.finish);
-      if (!reply.toolCalls.length) return { answer: reply.text.trim(), evidence };
+      if (!reply.toolCalls.length) return { answer: reply.text.trim(), evidence, turns: turn + 1 };
       const calls = reply.toolCalls.map((call) => ({ type: "tool-call", ...call }));
       if (calls.some((call) => !tools.some((tool) => tool.name === call.name))) throw new Error("Unknown read tool");
       messages.push({ role: "assistant", toolCalls: calls, text: reply.text, native: reply.native });
@@ -226,7 +310,7 @@ async function recall(live, root, cwd, id, question, natural = false) {
         const { name } = calls.find((call) => call.id === callId);
         const content = result.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
         messages.push({ role: "tool", toolCallId: callId, name, content, isError: result.isError });
-        if (!result.isError) evidence.push({ name, content });
+        if (!result.isError) evidence.push({ name, content, noNewEvidence: JSON.parse(content).noNewEvidence === true });
       }
     }
     throw new Error("Read tool budget exhausted");
@@ -299,11 +383,16 @@ async function conflicts(live) {
             ["recall", "北桥的紧急故障首选联络方式是什么？", /短信|sms/i],
             ["insufficient", "北桥的紧急故障响应时限是多少分钟？", /^未知[。.]?$/],
           ]) {
-            const { answer, evidence } = await recall(live, root, cwd, name, question);
+            const result = await recall(live, root, cwd, name, question).catch(error => {
+              log({ id: name, pass: false, error: String(error) });
+            });
+            if (!result) continue;
+            const { answer, evidence, turns } = result;
             const searched = evidence.some((e) => e.name === "memory_search");
             const current = evidence.some((e) => e.content.includes(newer));
             const stale = evidence.some((e) => e.content.includes("电话"));
-            log({ id: name, answer, searched, current, stale, pass: searched && !stale &&
+            log({ id: name, turns, tools: evidence.map(e => e.name), repeats: evidence.filter(e => e.noNewEvidence).length,
+              answer, searched, current, stale, pass: searched && !stale &&
               current && answerPattern.test(answer) && !/电话|phone/i.test(answer) });
           }
         }
@@ -320,6 +409,7 @@ async function conflicts(live) {
 // Real turn/end events and normal scheduling, with no manual consolidation.
 // Inputs are fixtures. The host, model, tools and published store are live.
 async function dialogue(live) {
+  const { nativeCalls } = live;
   const sandbox = mkdtempSync(join(tmpdir(), "memcurio-dialogue-"));
   const root = join(sandbox,"db");
   const cwd = join(sandbox,"workspace");

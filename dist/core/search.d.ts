@@ -93,6 +93,9 @@ export interface MemoryUsageLocator {
     line?: number;
     lineEnd?: number;
 }
+/** Masked lines preserve pagination but are not reuse. Restrict usage to
+ * nonblank runs that actually reached this reader, even on a mixed page. */
+export declare function resolveReadUsage(root: string, rel: string, start: number, content: string): MemoryUsagePlan;
 /** Resolve one set of locators into MEMORY.md block usage plus direct rollout
  *  refs. MEMORY.md is read through the lenient reader so an oversize
  *  hand-edited handbook still yields the blocks it does contain instead of

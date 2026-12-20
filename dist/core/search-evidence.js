@@ -13,6 +13,16 @@ export function matchesReference(text, refs) {
     }
     return false;
 }
+/** Compare distinct terms in one passage. Never pool unrelated weaker
+ * matches from different lines to hide a complementary source. */
+function covers(lead, other) {
+    if (lead.matches.size < other.matches.size)
+        return false;
+    for (const term of other.matches.keys())
+        if (!lead.matches.has(term))
+            return false;
+    return true;
+}
 const HISTORY = /历史|当时|曾经|原先|旧版|\b(?:historical|originally|previously)\b/i;
 const CURRENT = /当前|最新|现在|是否已|已修|现行|\b(?:current|currently|latest|now|fixed)\b/i;
 const QUESTION = /[?？]$/;
@@ -143,11 +153,27 @@ export function rankEvidence(groups, query, terms, words) {
     // out of a precise result. Use only live statements for the IDF cutoff.
     let strongest = 0;
     let lead;
+    let handbook;
+    const archive = new Map();
     for (const entry of entries) {
         if (!entry.pending && (!entry.archived || !currentOnly) && (!lead || entry.score > lead.score))
             lead = entry;
-        if (!entry.archived && !entry.pending && entry.matchedTerms >= 3 && !QUESTION.test(entry.text.trimEnd())) {
-            strongest = Math.max(strongest, Math.min(entry.distinctScore, entry.score));
+        if (entry.archived && !currentOnly) {
+            // Neutral lookups can locate a pinned record. For the same query
+            // coverage prefer a concise excerpt over repeated terms in a long one.
+            const best = archive.get(entry.primary.rel);
+            if (!best || entry.distinctScore > best.distinctScore ||
+                (entry.distinctScore === best.distinctScore && entry.text.length < best.text.length)) {
+                archive.set(entry.primary.rel, entry);
+            }
+        }
+        if (!entry.archived && !entry.pending && entry.matches.size >= 3) {
+            if (!QUESTION.test(entry.text.trimEnd())) {
+                strongest = Math.max(strongest, Math.min(entry.distinctScore, entry.score));
+            }
+            if (entry.primary.rel === "MEMORY.md" && entry.matches.size * 2 >= terms.length &&
+                (!handbook || entry.distinctScore > handbook.distinctScore))
+                handbook = entry;
         }
     }
     // When one line covers a detailed lookup in full, avoid filling the
@@ -155,18 +181,35 @@ export function rankEvidence(groups, query, terms, words) {
     // Keep close alternatives, explicit references and pending corrections.
     // Count independent words before CJK expansion. One long name alone
     // can yield many overlapping bigrams.
-    const focused = lead?.matchedTerms === terms.length &&
-        (!lead.archived || lead.referenced || lead.distinctScore >= strongest / 2) &&
-        new Set(words.filter((word) => word.length >= 2).map((word) => word.toLowerCase())).size >= 5;
+    const distinctWords = new Set(words.filter((word) => word.length >= 2).map((word) => word.toLowerCase())).size;
+    // A pinned excerpt is already a fallback. When it covers a majority
+    // of a detailed query require more than a stray overlap for additional
+    // archive lines and unanswered questions, even after query rewriting.
+    const fullMatch = lead?.matches.size === terms.length;
+    const focused = lead && distinctWords >= 5 && (lead.archived
+        ? lead.matches.size * 2 > terms.length && (lead.referenced || lead.distinctScore >= strongest / 2)
+        : fullMatch);
     const tentative = lead && (lead.archived || QUESTION.test(lead.text.trimEnd()));
     return entries.filter((entry) => {
-        if (focused && !entry.pending && !entry.referenced && entry.matchedTerms * 2 < terms.length) {
+        if (focused && !entry.pending && !entry.referenced && entry.matches.size * 2 < terms.length &&
+            (fullMatch || entry.archived || QUESTION.test(entry.text.trimEnd()))) {
             return tentative && !entry.archived && !QUESTION.test(entry.text.trimEnd()) &&
                 (ANSWER.test(entry.text) || REVIEWED.test(entry.text) || PASS.test(entry.text));
         }
-        if (entry.archived)
-            return !currentOnly && (entry.referenced || entry.distinctScore >= strongest / 2);
-        return entry.pending || entry.referenced || entry.matchedTerms > 2 || entry.score >= strongest / 5;
+        if (entry.archived) {
+            const best = archive.get(entry.primary.rel);
+            return !currentOnly && (entry.referenced || (entry.distinctScore >= strongest / 2 &&
+                (!best || best === entry || !covers(best, entry))));
+        }
+        // Unattributed legacy recaps can contain earlier states. A consolidated
+        // passage matching a strict superset of the same terms takes precedence
+        // on a focused lookup. This has no effect on durable fact state.
+        if (handbook && distinctWords >= 3 && !entry.pending && !entry.referenced &&
+            entry.uncitedRecap &&
+            handbook.matches.size > entry.matches.size && covers(handbook, entry) &&
+            !REVIEWED.test(entry.text) && !ANSWER.test(entry.text) && !PASS.test(entry.text))
+            return false;
+        return entry.pending || entry.referenced || entry.matches.size > 2 || entry.score >= strongest / 5;
     });
 }
 /** Lexical tie-breaker for the model, calculated on the visible excerpt.

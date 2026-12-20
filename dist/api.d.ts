@@ -84,6 +84,9 @@ export declare function integrationList(root: string, options?: {
 }): Promise<IntegrationListResult>;
 export declare function integrationRead(root: string, options: {
     path: string;
+    /** Include labeled pinned history and audit sections. An exact
+     * single-line citation also opts in unless explicitly disabled. */
+    includeHistory?: boolean;
     lineOffset?: number;
     maxLines?: number;
     maxTokens?: number;

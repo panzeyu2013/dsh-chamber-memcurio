@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS memory_facts(
 CREATE INDEX IF NOT EXISTS idx_fact_source ON memory_facts(source,status,line_digest);
 CREATE INDEX IF NOT EXISTS idx_fact_current ON memory_facts(status,scope_key,subject_key,property);
 CREATE INDEX IF NOT EXISTS idx_fact_identity ON memory_facts(fact_id,status);
+CREATE INDEX IF NOT EXISTS idx_fact_closed ON memory_facts(source,line_digest)
+  WHERE status IN ('superseded','forgotten','rejected');
+CREATE INDEX IF NOT EXISTS idx_fact_support ON memory_facts(line_digest,source) WHERE status='active';
 CREATE TABLE IF NOT EXISTS fact_evidence(
   version_id TEXT NOT NULL, evidence_hash TEXT NOT NULL,
   item INTEGER NOT NULL, line INTEGER NOT NULL, role TEXT NOT NULL,
@@ -362,34 +365,66 @@ export function factEpoch(root) {
         db?.close();
     }
 }
-/** Published read masks. The free-form summary has no per-line attribution
- * and must be withheld as a whole during a dispute. */
-export function disputedFacts(root) {
+/** Read one consistent view of source masks and unsupported exact copies.
+ * A newly approved value can support the summary again, but it cannot
+ * rehabilitate an old source. Disputed summaries are withheld as a whole. */
+export function readFactMasks(root) {
     const path = indexDb(root);
-    const result = new Map();
+    const pending = new Map();
     const rejected = new Map();
+    const unsupported = new Set();
+    const masks = { pending, rejected, unsupported };
     if (!existsSync(path))
-        return { pending: result, rejected };
+        return masks;
+    function add(target, source, digest) {
+        const set = target.get(source) ?? new Set();
+        set.add(digest);
+        target.set(source, set);
+        if (digest !== "*")
+            unsupported.add(digest);
+    }
     let db;
     try {
         db = openDbSync(path, true);
-        const rows = db.all(`SELECT a.source,a.line_digest FROM memory_facts d
-      JOIN memory_facts a ON a.version_id=d.replaces AND a.status='active' WHERE d.status='disputed'`);
+        db.run("BEGIN");
+        for (const r of db.all(`SELECT a.source,a.line_digest FROM memory_facts d
+      JOIN memory_facts a ON a.version_id=d.replaces AND a.status='active' WHERE d.status='disputed'`)) {
+            add(pending, r.source, r.line_digest);
+        }
+        // A whole-source rejection stores only "*" in memory_reviews. Keep
+        // its exact digests too, including after a new checkpoint of that file.
+        // Expired candidates can be paraphrases accepted by a free-form writer.
+        // Expiry alone is not an explicit withdrawal.
+        for (const r of db.all(`SELECT DISTINCT f.source,f.line_digest FROM memory_facts f
+      WHERE f.status IN ('superseded','forgotten','rejected')
+      AND NOT EXISTS (SELECT 1 FROM memory_facts a WHERE a.source=f.source
+        AND a.status='active' AND a.line_digest=f.line_digest)`)) {
+            add(rejected, r.source, r.line_digest);
+        }
         for (const r of db.all("SELECT source,rejected FROM memory_reviews WHERE rejected<>'[]'")) {
-            rejected.set(r.source, new Set(JSON.parse(r.rejected)));
+            for (const digest of JSON.parse(r.rejected))
+                add(rejected, r.source, digest);
         }
         for (const r of db.all("SELECT key,value FROM meta WHERE key GLOB 'retired_lines:*'")) {
             const source = r.key.slice("retired_lines:".length);
-            const set = rejected.get(source) ?? new Set();
             for (const digest of JSON.parse(r.value))
-                set.add(digest);
-            rejected.set(source, set);
+                add(rejected, source, digest);
         }
-        for (const { source, line_digest } of rows) {
-            const set = result.get(source) ?? new Set();
-            set.add(line_digest);
-            result.set(source, set);
+        // Probe only affected digests. One withdrawal should not require loading
+        // every active fact in a mature store. Stay below SQLite parameter limits.
+        const digests = [...unsupported];
+        for (let offset = 0; offset < digests.length; offset += 512) {
+            const batch = digests.slice(offset, offset + 512);
+            const sql = `SELECT source,line_digest FROM memory_facts
+        WHERE status='active' AND line_digest IN (${batch.map(() => "?").join(",")})`;
+            for (const { source, line_digest } of db.all(sql, batch)) {
+                const mask = rejected.get(source);
+                if (!mask?.has("*") && !mask?.has(line_digest) && !pending.get(source)?.has(line_digest)) {
+                    unsupported.delete(line_digest);
+                }
+            }
         }
+        db.run("COMMIT");
     }
     catch (error) {
         if (!String(error).includes("no such table"))
@@ -398,5 +433,5 @@ export function disputedFacts(root) {
     finally {
         db?.close();
     }
-    return { pending: result, rejected };
+    return masks;
 }

@@ -2,11 +2,15 @@ export declare function queryReferences(query: string): Set<string>;
 export declare function matchesReference(text: string, refs: ReadonlySet<string>): boolean;
 interface Evidence {
     text: string;
+    primary: {
+        rel: string;
+    };
     score: number;
     archived: boolean;
+    uncitedRecap: boolean;
     pending: boolean;
     referenced: boolean;
-    matchedTerms: number;
+    matches: ReadonlyMap<string, number>;
     distinctScore: number;
 }
 /** Inferences affect only ranking for this query. A historical lookup can
