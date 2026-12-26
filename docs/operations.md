@@ -7,7 +7,7 @@
 
 ### 前置条件
 
-- **Node.js** 运行插件需要 ≥ 22.13，以便使用内置的 `node:sqlite`。运行 DSH 还需满足宿主要求。0.2.2 要求 ≥ 24.9，0.2.3-alpha 和 0.3.0-rc.4 要求 `^24.22.3 || >=26.13.1`。
+- **Node.js** 运行插件需要 ≥ 22.13，以便使用内置的 `node:sqlite`。运行 DSH 还需满足宿主要求。0.2.2 要求 ≥ 24.9，0.2.3-alpha、0.3.0-rc.4 和 0.4.0-alpha.1 要求 `^24.22.3 || >=26.13.1`。
 - 一个可用的 **DSH profile**（`dsh` CLI，见 DeepSeek Harness 文档）
 - 从源码构建还需要 **bun 1.3.14**（与 CI 对齐；`bun:test`/`bun:sqlite` 仅测试与构建期使用，运行时是 node）
 
@@ -16,17 +16,17 @@
 源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
 ```bash
-# 方式一，安装已发布的旧版 0.0.18。使用 0.1.0 请选方式二
+# 方式一，安装 GitHub Release 中的 0.1.1
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.1.1/dsh-chamber-memcurio-0.1.1.tgz
 
 # 方式二：从源码本地打包
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio
 cd dsh-chamber-memcurio
 bun install --frozen-lockfile   # prepare 只校验提交制产物，不构建
 bun run build                   # tsc → dist/ + esbuild → lib/client.js（产物随仓库提交，CI 校验防漂移）
-bun pm pack                     # 生成 dsh-chamber-memcurio-0.1.0.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
+bun pm pack                     # 生成 dsh-chamber-memcurio-0.1.1.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.1.tgz
 ```
 
 bundle 清单（`cordis.patch.yml`）会自动把插件插入 profile，**不要手工复制配置行**。默认配置即 `scope: workspace`（按绝对工作区路径隔离存储）、`injectContext: true`（pre-step 注入）、`registerTools: true`（注册七个原生记忆工具）；记忆 UI 的 host 桥与同源传输（事件打标、快照、`/memcurio` 路由）**恒开且不是配置项**（v1.7 产品决定：没有必须关闭的场景）。
@@ -84,13 +84,17 @@ Workspaces 面板会写同一份配置；手改时 key 必须是 canonical 路�
 | 升级 | 用 `dsh plugin --profile <profile> add <tarball>` 安装匹配宿主版本的发布包，再重启实例。DSH 在安装与启动时检查六个 DSH peer，版本不匹配时会拒绝安装或跳过加载。 |
 | 回滚 | 重新打包旧提交（`git checkout <旧tag/commit>`）后同路径替换 |
 | 卸载 | 用 `dsh` 的插件管理命令移除插件；记忆数据（`＜DSH home＞/memcurio/…`）不会被插件卸载删除，如需清理手动删除对应 store |
-| 契约注意 | 开发依赖锁定 `0.3.0-rc.4`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1</code>，显式列出 0.2.3 预发布线以兼容 npm 的版本解析。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
+| 契约注意 | 开发依赖锁定 DSH `0.4.0-alpha.1`。DSH peer 范围为 <code>^0.2.2-rc.3 &#124;&#124; ^0.2.3-alpha.1 &#124;&#124; ^0.3.0-alpha.1 &#124;&#124; ^0.4.0-alpha.1</code>。Cordis peer 显式包含 `~4.2.2-alpha.3`，以便 npm 解析 DSH 0.4 使用的预发布版。升级后请核对 `bun.lock` 中 DSH 与 Cordis 相关依赖的解析结果，运行 `bun run test tests/gates` 与下方兼容矩阵。 |
 | peer 为何全标 optional | 7 个 `@deepseek-ai/*` peer 一律标 optional：运行期 value import 的 `dsh-tools`/`dsh-llm` 在真实 profile 里由 `dsh-base` 保证存在，标 optional 只为让开发组合（以及 `bun install`）不因缺 peer 失败或装出重复副本。这不代表缺服务可用：`tools`/`llm`/`sessions` 缺失时插件按既有契约等待注入（见 [contract.md](contract.md)） |
+
+### 0.1.0 → 0.1.1 升级注意
+
+安装新版后重启对应实例即可。配置、记忆目录和数据库结构保持不变。
 
 ### 0.0.18 → 0.1.0 升级注意
 
 1. 停止对应实例，备份 profile 配置和整个记忆目录，包括 SQLite 文件及其日志。保留原有的工作区开关、模型与注入预算设置。
-2. 从同一 profile 移除 `@memcurio/dsh-plugin`，再安装 `dsh-chamber-memcurio-0.1.0.tgz`。两个包共用 `memcurio` 配置项，避免同时启用。
+2. 从同一 profile 移除 `@memcurio/dsh-plugin`，再安装 `dsh-chamber-memcurio-0.1.1.tgz`。两个包共用 `memcurio` 配置项，避免同时启用。
 3. 核对配置后重启 DSH。插件会在现有 v12 库上自动补充事实版本和证据索引，不需要移动 Markdown 文件。旧会话里的插件注入记录仍可识别。
 4. 打开原工作区的会话，从主栏右上角进入[记忆看板](workspace-memory.md)，核对手册和运行状态。若要退回旧包，请先停机并恢复配套的配置与备份。
 
@@ -351,7 +355,7 @@ Settings integration is optional (the upstream 0.1.7 pattern): the plugin does n
 
 The legacy manual probe `scripts/probe-dsh-profile.sh` packs the committed tree (`bun pm pack --ignore-scripts`) and installs that tarball into an isolated DSH profile; it asserts that (a) the packaged entry imports from the profile, and (b) the composed tree (`dsh --profile … --dump-config`) carries the `memcurio` row with its inject list and config. The CI matrix below supersedes it for release decisions.
 
-Run `bun run build` and `bun scripts/probe-compat.ts --all --clean` with Node.js, npm, pnpm and curl on PATH. For one host, use `--version 0.3.0-rc.4`. The [matrix](../scripts/compat-hosts.ts) covers `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.4`. Each run creates an isolated web profile, packs the plugin with Bun and installs it through the host's `dsh plugin add` gate using pnpm. npm installs the CLI, web bundles and exact versions of all DSH peers. The probe checks the installed code against the build, composes the profile, checks configuration validation and boots Node.js on a loopback port. `--cache` selects an npm cache. `--clean` removes successful test profiles. Use a dedicated `--work` directory under `.dsh-tmp` or the OS temporary directory, since the probe recreates it.
+Run `bun run build` and `bun scripts/probe-compat.ts --all --clean` with Node.js, npm, pnpm and curl on PATH. For one host, use `--version 0.4.0-alpha.1`. The [matrix](../scripts/compat-hosts.ts) covers `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.4` and `0.4.0-alpha.1`. Each run creates an isolated web profile, packs the plugin with Bun and installs it through the host's `dsh plugin add` gate using pnpm. npm installs the CLI, web bundles and exact versions of all DSH peers. The probe checks the installed code against the build, composes the profile, checks configuration validation and boots Node.js on a loopback port. `--cache` selects an npm cache. `--clean` removes successful test profiles. Use a dedicated `--work` directory under `.dsh-tmp` or the OS temporary directory, since the probe recreates it.
 
 HTTP checks cover the root and client bundle (200), the workspace inventory (200), an invalid token without cookies (403 with the plugin's forbidden response), HEAD (405), a valid boot token with an unknown session (404), and an unknown route (404).
 
@@ -361,7 +365,7 @@ The root entry in `cordis.patch.yml` consumes the host's `llm`, `tools` and `ses
 
 ### Validation boundary
 
-The local suite compiles against DSH `0.3.0-rc.4`. The test host in `tests/support/host.ts` mounts the session data, store, projection, system prompt, tool registry and LLM services. It exercises replay, compaction, workspace isolation, model routing, tool batches, evidence collection, citation and background work. The matrix validates installation and the Web HTTP contract. A live model turn, assistive technology and end-to-end browser rendering require separate checks.
+The local suite compiles against DSH `0.4.0-alpha.1`. The test host in `tests/support/host.ts` mounts the session data, store, projection, system prompt, tool registry and LLM services. It exercises replay, compaction, workspace isolation, model routing, tool batches, evidence collection, citation and background work. The matrix validates installation and the Web HTTP contract. A live model turn, assistive technology and end-to-end browser rendering require separate checks.
 
 DSH `0.2.2-rc.3` is the lowest sampled host. The host renders appended context messages in the transcript. The plugin owns only the custom guide row. The settings shell and other injected client packages come from the host.
 

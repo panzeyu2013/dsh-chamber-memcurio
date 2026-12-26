@@ -103,7 +103,7 @@ jobs:
   # composes and boots on each sampled host. The probe is
   # black-box — it packs dist, creates an isolated DSH_HOME, runs the real
   # `dsh plugin add` gate, dumps the composed tree, boots the web host and
-  # asserts /memcurio is mounted. DSH 0.3 needs Node 24.22.3 or compatible.
+  # asserts /memcurio is mounted. DSH 0.3 and 0.4 need Node 24.22.3 or compatible.
   compat:
     name: compat (${{ matrix.dsh }})
     runs-on: ubuntu-latest
@@ -122,6 +122,7 @@ jobs:
           - 0.2.3-alpha.4
           - 0.3.0-alpha.1
           - 0.3.0-rc.4
+          - 0.4.0-alpha.1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

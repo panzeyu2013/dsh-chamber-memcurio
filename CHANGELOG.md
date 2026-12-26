@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-26
+
+### Added
+
+- Support DSH `0.4.0-alpha.1` and its Cordis prerelease while retaining support for DSH 0.2 and 0.3. The compatibility matrix now boots eight host versions.
+
+### Upgrade
+
+- Install the attached `dsh-chamber-memcurio-0.1.1.tgz` and restart DSH. Upgrading from 0.1.0 requires no configuration changes or data migration.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

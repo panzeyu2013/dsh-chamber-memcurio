@@ -94,10 +94,10 @@ describe("DSH plugin contract", () => {
       peerDependencies?: Record<string, string>;
     };
     expect(manifest.dsh?.bundle?.patch).toBe("./cordis.patch.yml");
-    expect(manifest.peerDependencies?.["@deepseek-ai/cordis"]).toBe("^4.1.0 || ~4.2.0-alpha.1");
+    expect(manifest.peerDependencies?.["@deepseek-ai/cordis"]).toBe("^4.1.0 || ~4.2.0-alpha.1 || ~4.2.2-alpha.3");
     for (const pkg of ["dsh-agent", "dsh-compaction", "dsh-llm", "dsh-session", "dsh-tools", "dsh-settings"]) {
       const range = manifest.peerDependencies?.[`@deepseek-ai/${pkg}`] ?? "";
-      expect(range).toBe("^0.2.2-rc.3 || ^0.2.3-alpha.1 || ^0.3.0-alpha.1");
+      expect(range).toBe("^0.2.2-rc.3 || ^0.2.3-alpha.1 || ^0.3.0-alpha.1 || ^0.4.0-alpha.1");
       for (const host of SUPPORTED_HOSTS) expect(Bun.semver.satisfies(host, range)).toBe(true);
     }
   });
@@ -108,11 +108,11 @@ describe("DSH plugin contract", () => {
       peerDependencies: Record<string, string>;
     };
     expect(evaluatePluginCompatibility(artifact)).toBeUndefined();
-    for (const runtime of [...SUPPORTED_HOSTS, "0.2.2", "0.2.3-alpha.1", "0.2.3-rc.1", "0.2.3", "0.3.0-rc.1", "0.3.0"]) {
+    for (const runtime of [...SUPPORTED_HOSTS, "0.2.2", "0.2.3-alpha.1", "0.2.3-rc.1", "0.2.3", "0.3.0-rc.1", "0.3.0", "0.4.0"]) {
       expect(evaluatePluginCompatibility(artifact, {}, runtime)).toBeUndefined();
     }
     const peers = Object.fromEntries(Object.entries(artifact.peerDependencies).filter(([name]) => name.startsWith("@deepseek-ai/dsh-")));
-    for (const runtime of ["0.1.7-rc.2", "0.2.2-rc.2", "0.2.2-rc.1", "0.2.1", "0.3.0-alpha.0", "0.4.0-alpha.1", "0.4.0"]) {
+    for (const runtime of ["0.1.7-rc.2", "0.2.2-rc.2", "0.2.2-rc.1", "0.2.1", "0.3.0-alpha.0", "0.4.0-alpha.0", "0.5.0-alpha.1", "0.5.0"]) {
       expect(evaluatePluginCompatibility(artifact, {}, runtime)?.requirements).toEqual(peers);
     }
   });

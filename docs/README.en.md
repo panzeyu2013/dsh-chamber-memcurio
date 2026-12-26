@@ -10,7 +10,7 @@ English · [简体中文](../README.md)
 
 **No extra model credentials, no background daemon, no vector database** — model access runs exclusively over the harness's own `ctx.llm` route. The engine core has zero runtime dependencies (`node:sqlite`); the only runtime dependency is the schemastery schema library used by the config surface.
 
-> The **0.1.0** developer preview adds fact revisions, evidence tracking and a [workspace memory dashboard](workspace-memory.md) in the chat header. See the upgrade steps in [Operations](operations.md#0018--010-升级注意) before changing packages.
+> The **0.1.1** developer preview adds support for DSH 0.4.0-alpha.1. Upgrading from 0.1.0 requires no configuration changes or data migration. See the upgrade steps in [Operations](operations.md#0018--010-升级注意) before changing packages.
 
 ## Why memcurio
 
@@ -66,13 +66,13 @@ Full detail: [architecture.md](architecture.md); behavior contract: [contract.md
 
 ## Quick start
 
-The development build targets [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) and supports the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha and 0.3.0-rc.4 require `^24.22.3 || >=26.13.1`.
+The development build targets [DSH 0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.1) and supports DSH 0.3 and the 0.2 line from `0.2.2-rc.3`. The plugin needs Node.js ≥ 22.13 for built-in SQLite. DSH 0.2.2 requires Node.js ≥ 24.9. DSH 0.2.3-alpha, 0.3.0-rc.4 and 0.4.0-alpha.1 require `^24.22.3 || >=26.13.1`.
 
-Source builds now register as `@dsh-chamber/memcurio`. The original v0.0.18 tarball below uses `@memcurio/dsh-plugin`. Back up your store and profile, remove the old package, install the 0.1.0 source build and restart the instance. Existing v12 stores are upgraded automatically.
+The plugin registers as `@dsh-chamber/memcurio`. If you are upgrading from v0.0.18, back up your store and profile and remove `@memcurio/dsh-plugin` first. Install 0.1.1 and restart the instance. Existing v12 stores are upgraded automatically.
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.1.1/dsh-chamber-memcurio-0.1.1.tgz
 ```
 
 Building from source (development):
@@ -81,8 +81,8 @@ Building from source (development):
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js (artifacts committed; CI guards drift)
-bun pm pack            # → dsh-chamber-memcurio-0.1.0.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.1.1.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.1.tgz
 ```
 
 `cordis.patch.yml` inserts the plugin into the profile automatically with defaults `scope: workspace` / `injectContext: true` / `registerTools: true`; do not hand-edit the config.

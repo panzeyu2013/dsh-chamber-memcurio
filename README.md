@@ -10,7 +10,7 @@
 
 **不需要额外模型凭据，没有后台 daemon，没有向量数据库**——模型访问走宿主自己的 `ctx.llm` 路由，引擎核心零运行时依赖（`node:sqlite`），唯一运行时依赖是配置面用的 schemastery。
 
-> 当前源码为开发者预览版 **0.1.0**。本版增加事实版本与证据追踪，以及会话主栏的[工作区记忆看板](docs/workspace-memory.md)。从旧包切换时，请先阅读[升级说明](docs/operations.md#0018--010-升级注意)。
+> 开发者预览版 **0.1.1** 新增 DSH 0.4.0-alpha.1 支持。从 0.1.0 升级无需更改配置或迁移数据。从旧包切换时，请先阅读[升级说明](docs/operations.md#0018--010-升级注意)。
 
 ## 核心优点
 
@@ -63,15 +63,15 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 ## 快速开始
 
-当前源码的开发与验收基准为 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha 与 0.3.0-rc.4 需要 `^24.22.3 || >=26.13.1`。
+当前源码的开发与验收基准为 [DSH 0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.1)，同时支持从 `0.2.2-rc.3` 起的 0.2 宿主和 0.3 宿主。插件自身需要 Node.js ≥ 22.13（内置 `node:sqlite`）。DSH 0.2.2 需要 Node.js ≥ 24.9，0.2.3-alpha、0.3.0-rc.4 与 0.4.0-alpha.1 需要 `^24.22.3 || >=26.13.1`。
 
 源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
-以下链接安装旧版 0.0.18。使用 0.1.0 请按下方步骤从源码构建，安装后重启对应实例。
+使用以下命令安装 0.1.1，安装后重启对应实例。
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.0.18/memcurio-dsh-plugin-0.0.18.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.1.1/dsh-chamber-memcurio-0.1.1.tgz
 ```
 
 从源码构建（开发用）：
@@ -80,8 +80,8 @@ dsh plugin --profile <profile> add \
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js（产物已提交，CI 校验不漂移）
-bun pm pack            # → dsh-chamber-memcurio-0.1.0.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.0.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.1.1.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.1.tgz
 ```
 
 `cordis.patch.yml` 会把插件自动插入 profile，默认 `scope: workspace` / `injectContext: true` / `registerTools: true`，无需手改配置。
