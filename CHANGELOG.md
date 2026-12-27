@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-27
+
+### Fixed
+
+- Keep the settings panel and memory controls styled when another copy of the plugin unloads in the same window.
+- Align the Memory label with adjacent settings rows when the shell wraps its default icon.
+
 ## [0.1.1] - 2026-12-26
 
 ### Added

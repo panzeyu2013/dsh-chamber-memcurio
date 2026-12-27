@@ -23,6 +23,7 @@ import { SettingsFormModel } from "../client/settings/draft.js";
 import { InjectionSwitchModel } from "../client/settings/instant.js";
 import { MemcurioSettingsSection } from "../client/settings/section.js";
 import type { WorkspaceFace, WorkspacePolicyModel } from "../client/settings/workspaces.js";
+import { mountUiStyles } from "../client/ui/styles.js";
 import { mountStyles } from "../client/settings/styles.js";
 import { installDom, loadReact } from "./support/dom.js";
 import { FakeSettingsPort } from "./support/settings-port.js";
@@ -236,7 +237,19 @@ describe("shipped browser bundle", () => {
 
     expect([...new Set(requiredSpecifiers)].sort()).toEqual(["react", "react/jsx-runtime"]);
 
+    // The source imports and the shipped factory have separate module state.
+    // They share a document, so disposing the factory must leave both sheets live.
+    const releasePanel = mountStyles();
+    const releaseUi = mountUiStyles();
+    const sheets = () => document.querySelectorAll('style[data-plugin-css="memcurio"]');
+    expect(sheets()).toHaveLength(2);
     await fiber.dispose();
+    expect(sheets()).toHaveLength(2);
+    releasePanel();
+    releasePanel();
+    expect(sheets()).toHaveLength(1);
+    releaseUi();
+    expect(sheets()).toHaveLength(0);
     expect(navRow?.getAttribute("data-memcurio-nav")).toBeNull();
   });
 });
@@ -1041,7 +1054,7 @@ describe("settings panel regressions", () => {
   test("every rendered settings class has a stylesheet rule", async () => {
     const panel = await mountPanel();
     const release = mountStyles();
-    const css = document.getElementById("memcurio-settings-css")?.textContent ?? "";
+    const css = document.getElementById("dsh-chamber-memcurio-settings-css")?.textContent ?? "";
     const classes = new Set<string>();
     for (const element of panel.container.querySelectorAll("[class]")) {
       for (const name of element.classList) classes.add(name);

@@ -10,7 +10,9 @@
  */
 import { memoryMarkMaskDataUrl } from "../ui/icons.js";
 
-const STYLE_ID = "memcurio-settings-css";
+import { holdStyle } from "../shared-style.js";
+
+const STYLE_ID = "dsh-chamber-memcurio-settings-css";
 
 const NAV_MARK = memoryMarkMaskDataUrl();
 
@@ -160,31 +162,14 @@ const CSS = `
 @supports ((mask-image: linear-gradient(#000, #000)) or (-webkit-mask-image: linear-gradient(#000, #000))) {
   /* The shell's fallback glyph: a direct child on the 0.2.1 line, inside the
      row's icon wrapper on 0.2.2-rc.1. Hide it wherever it sits. */
+  /* A hidden glyph leaves its empty flex wrapper and a second 8px gap. */
+  [data-memcurio-nav] > span[aria-hidden="true"]:first-child,
   [data-memcurio-nav] svg { display: none; }
   [data-memcurio-nav]::before { content: ""; flex: none; width: 16px; height: 16px; background-color: currentColor; -webkit-mask-image: ${NAV_MARK}; -webkit-mask-position: center; -webkit-mask-size: 16px 16px; -webkit-mask-repeat: no-repeat; mask-image: ${NAV_MARK}; mask-position: center; mask-size: 16px 16px; mask-repeat: no-repeat; mask-mode: alpha; }
 }
 `;
 
-/** Live holds on the shared tag; the last release removes it. */
-let holders = 0;
-
-/** Attach the stylesheet once; returns the disposer releasing this hold. */
+/** Attach the stylesheet once and release this hold on disposal. */
 export function mountStyles(): () => void {
-  if (typeof document === "undefined") return () => undefined;
-  holders += 1;
-  let tag = document.getElementById(STYLE_ID);
-  if (tag === null) {
-    tag = document.createElement("style");
-    tag.id = STYLE_ID;
-    tag.setAttribute("data-plugin-css", "memcurio");
-    tag.textContent = CSS;
-    document.head.appendChild(tag);
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    holders = Math.max(0, holders - 1);
-    if (holders === 0) tag?.remove();
-  };
+  return holdStyle(STYLE_ID, CSS);
 }

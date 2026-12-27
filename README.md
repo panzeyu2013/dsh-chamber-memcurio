@@ -10,7 +10,7 @@
 
 **不需要额外模型凭据，没有后台 daemon，没有向量数据库**——模型访问走宿主自己的 `ctx.llm` 路由，引擎核心零运行时依赖（`node:sqlite`），唯一运行时依赖是配置面用的 schemastery。
 
-> 开发者预览版 **0.1.1** 新增 DSH 0.4.0-alpha.1 支持。从 0.1.0 升级无需更改配置或迁移数据。从旧包切换时，请先阅读[升级说明](docs/operations.md#0018--010-升级注意)。
+> 开发者预览版 **0.1.2** 修复多实例下的样式丢失和记忆设置图标缩进。从 0.1.0 升级无需更改配置或迁移数据。从旧包切换时，请先阅读[升级说明](docs/operations.md#0018--010-升级注意)。
 
 ## 核心优点
 
@@ -67,11 +67,11 @@ DSH 生命周期事件（session / pre-step / tools / compaction / turn）
 
 源码包名为 `@dsh-chamber/memcurio`，已发布的 v0.0.18 仍使用 `@memcurio/dsh-plugin`。切换到新包前请从对应 profile 移除旧包。配置条目和记忆目录仍使用 `memcurio`。
 
-使用以下命令安装 0.1.1，安装后重启对应实例。
+使用以下命令安装 0.1.2，安装后重启对应实例。
 
 ```bash
 dsh plugin --profile <profile> add \
-  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.1.1/dsh-chamber-memcurio-0.1.1.tgz
+  https://github.com/panzeyu2013/dsh-chamber-memcurio/releases/download/v0.1.2/dsh-chamber-memcurio-0.1.2.tgz
 ```
 
 从源码构建（开发用）：
@@ -80,8 +80,8 @@ dsh plugin --profile <profile> add \
 git clone https://github.com/panzeyu2013/dsh-chamber-memcurio && cd dsh-chamber-memcurio
 bun install --frozen-lockfile
 bun run build          # tsc → dist/ + esbuild → lib/client.js（产物已提交，CI 校验不漂移）
-bun pm pack            # → dsh-chamber-memcurio-0.1.1.tgz
-dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.1.tgz
+bun pm pack            # → dsh-chamber-memcurio-0.1.2.tgz
+dsh plugin --profile <profile> add ./dsh-chamber-memcurio-0.1.2.tgz
 ```
 
 `cordis.patch.yml` 会把插件自动插入 profile，默认 `scope: workspace` / `injectContext: true` / `registerTools: true`，无需手改配置。

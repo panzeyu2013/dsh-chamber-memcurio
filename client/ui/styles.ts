@@ -1,8 +1,8 @@
 /**
  * Stylesheet of the memory UI, shipped as a string (the built client may
  * require nothing but the platform seed, so CSS rides in JS). One
- * `<style data-plugin-css>` tag is appended by the entry and removed with its
- * fiber.
+ * `<style data-plugin-css>` tag is appended by the entry and removed when the
+ * last holder releases it.
  *
  * Every colour is a `--dsw-alias-*` semantic token owned by the platform
  * theme, so both shipped themes work without a dark variant and no literal
@@ -15,7 +15,9 @@
  */
 import { DASHBOARD_CSS } from "./dashboard-styles.js";
 
-const STYLE_ID = "memcurio-ui-css";
+import { holdStyle } from "../shared-style.js";
+
+const STYLE_ID = "dsh-chamber-memcurio-ui-css";
 
 const CSS = `
 ${DASHBOARD_CSS}
@@ -92,26 +94,7 @@ ${DASHBOARD_CSS}
 }
 `;
 
-/** Live holds on the shared tag; the last release removes it. */
-let holders = 0;
-
-/** Attach the stylesheet once; returns the disposer releasing this hold. */
+/** Attach the stylesheet once and release this hold on disposal. */
 export function mountUiStyles(): () => void {
-  if (typeof document === "undefined") return () => undefined;
-  holders += 1;
-  let tag = document.getElementById(STYLE_ID);
-  if (tag === null) {
-    tag = document.createElement("style");
-    tag.id = STYLE_ID;
-    tag.setAttribute("data-plugin-css", "memcurio");
-    tag.textContent = CSS;
-    document.head.appendChild(tag);
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    holders = Math.max(0, holders - 1);
-    if (holders === 0) tag?.remove();
-  };
+  return holdStyle(STYLE_ID, CSS);
 }
